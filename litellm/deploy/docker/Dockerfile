@@ -3,10 +3,10 @@
 ARG FLAVOR=standard
 
 # Base image for building
-ARG LITELLM_BUILD_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+ARG LITELLM_BUILD_IMAGE=docker.io/chainguard/wolfi-base@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
 
 # Runtime image
-ARG LITELLM_RUNTIME_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+ARG LITELLM_RUNTIME_IMAGE=docker.io/chainguard/wolfi-base@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
 ARG LITELLM_FIPS_BUILD_IMAGE=cgr.dev/berri.ai/chainguard-base-fips@sha256:4f23c1a31be6a0778c4851c54474c7630b2feda7d113c7b1b5e7b1def8c89b04
 ARG LITELLM_FIPS_RUNTIME_IMAGE=cgr.dev/berri.ai/chainguard-base-fips@sha256:4f23c1a31be6a0778c4851c54474c7630b2feda7d113c7b1b5e7b1def8c89b04
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.11.7@sha256:240fb85ab0f263ef12f492d8476aa3a2e4e1e333f7d67fbdd923d00a506a516a
@@ -18,7 +18,13 @@ ARG PGBOUNCER_SHA256=afd25dd61ee6775d37b40629b87ce08736b3e6955f3057bb212e410fbf2
 
 FROM $UV_IMAGE AS uvbin
 
-FROM $LITELLM_BUILD_IMAGE AS prisma-openssl-builder
+# cgr.dev and apk.cgr.dev refuse anonymous downloads, so the standard flavor
+# pulls the same digest from Docker Hub and installs from the public Wolfi repo.
+FROM $LITELLM_BUILD_IMAGE AS build-base-standard
+USER root
+RUN echo "https://packages.wolfi.dev/os" > /etc/apk/repositories
+
+FROM build-base-standard AS prisma-openssl-builder
 ARG OPENSSL_VERSION=3.5.9
 ARG OPENSSL_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 USER root
@@ -33,7 +39,7 @@ RUN curl -fsSL -o openssl.tar.gz "https://github.com/openssl/openssl/releases/do
     install -m 0755 libssl.so.3 libcrypto.so.3 /runtime/usr/lib/ && \
     ln -s /etc/ssl/cert.pem /etc/ssl/certs /runtime/opt/prisma-openssl/ssl/
 
-FROM $LITELLM_BUILD_IMAGE AS pgbouncer-os-standard
+FROM build-base-standard AS pgbouncer-os-standard
 ARG PGBOUNCER_VERSION
 ARG PGBOUNCER_SHA256
 USER root
@@ -76,7 +82,7 @@ COPY litellm/ui/litellm-dashboard/ ./
 RUN npm run build
 
 # Builder stage
-FROM $LITELLM_BUILD_IMAGE AS builder-os-standard
+FROM build-base-standard AS builder-os-standard
 
 WORKDIR /app
 USER root
@@ -225,7 +231,7 @@ RUN export PYTHONDONTWRITEBYTECODE=1 && \
     chmod -R g=u,g+w "$PRISMA_PATH" "$PROXY_EXTRAS_PATH" /var/lib/litellm && \
     chmod -R a+rX /opt/prisma
 
-FROM $LITELLM_BUILD_IMAGE AS liteadmin-builder
+FROM build-base-standard AS liteadmin-builder
 COPY --from=uvbin /uv /usr/local/bin/uv
 RUN apk add --no-cache python-3.13
 ADD --checksum=sha256:4fb1847e28e2be30ba76dac94f02c4903291326516a0f4ba772f6ffb8b25d05c \
@@ -242,11 +248,10 @@ ENV LITELLM_RELEASE_TAG=${LITELLM_RELEASE_TAG}
 
 USER root
 
-# The base image only configures Chainguard's authenticated apk repo, which
-# requires an enterprise subscription. Add the public Wolfi repo so `apk add`
-# also works for anyone installing extra packages into a running container.
+# Replace the base image's Chainguard apk repo, which refuses anonymous
+# downloads, so `apk add` works here and inside a running container.
 # https://github.com/BerriAI/litellm/issues/33518
-RUN echo "https://packages.wolfi.dev/os" >> /etc/apk/repositories
+RUN echo "https://packages.wolfi.dev/os" > /etc/apk/repositories
 
 RUN for i in 1 2 3; do \
       apk add --no-cache bash openssl-4.0 '!libssl3' '!libcrypto3' tzdata nodejs python-3.13 libsndfile libatomic libevent nginx && break; \
