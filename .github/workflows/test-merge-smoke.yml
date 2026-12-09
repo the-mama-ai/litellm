@@ -126,7 +126,7 @@ jobs:
             $IN_NETNS "$python" .github/scripts/run_merge_smoke.py proxy-startup --diagnostics-dir "${RUNNER_TEMP}/smoke-diagnostics/py$1"
           }
           import_all_extras() {
-            ".venv-all-extras-$1/bin/python" -c "import litellm, litellm.proxy.proxy_server, litellm_enterprise"
+            ".venv-all-extras-$1/bin/python" -c "import litellm, litellm.proxy.proxy_server"
           }
           export -f install_core install_all_extras smoke_core import_all_extras
           {

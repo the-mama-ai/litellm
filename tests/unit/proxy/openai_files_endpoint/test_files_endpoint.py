@@ -13,7 +13,7 @@ from email.parser import BytesParser
 from types import SimpleNamespace
 from typing import IO, Final, List, Optional
 from urllib.parse import quote
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import respx
@@ -26,16 +26,12 @@ from pytest_mock import MockerFixture
 
 import litellm
 from litellm import CreateFileRequest, Router
-from litellm.constants import ANTHROPIC_DEFAULT_FILE_LIST_LIMIT
 from litellm.files.types import FileContentStreamingResult
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.batch_utils import rewrite_rows_naming_model
 from litellm.litellm_core_utils.prompt_templates.file_id_utils import extract_file_data
 from litellm.llms.openai.common_utils import CreatedOnSomeDeployments
-from litellm.models.managed_files import LiteLLM_ManagedFileTable
-from litellm.proxy._types import LiteLLM_UserTableFiltered, LitellmUserRoles, UserAPIKeyAuth
-from litellm.proxy.hooks import get_proxy_hook
-from litellm.proxy.management_endpoints.internal_user_endpoints import ui_view_users
+from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.openai_files_endpoints.file_content_streaming_handler import (
     FileContentStreamingHandler,
 )
@@ -51,7 +47,6 @@ from litellm.types.utils import ExtractedFileData
 
 client = TestClient(app)
 from litellm.caching.caching import DualCache
-from litellm.proxy.proxy_server import hash_token
 from litellm.proxy.utils import ProxyLogging
 
 VALID_BATCH_LINE = (
@@ -373,7 +368,6 @@ def test_mock_create_audio_file(mocker: MockerFixture, monkeypatch, llm_router: 
     """
     import litellm
     import litellm.proxy.proxy_server as ps
-    from litellm import Router
     from litellm.proxy._types import LitellmUserRoles
     from litellm.proxy.utils import ProxyLogging
 
@@ -2005,7 +1999,7 @@ def test_create_file_for_each_model(
         create_file_for_each_model,
     )
     from litellm.proxy.utils import ProxyLogging
-    from litellm.types.llms.openai import OpenAIFileObject, OpenAIFilesPurpose
+    from litellm.types.llms.openai import OpenAIFileObject
 
     # Setup proxy logging
     proxy_logging_obj = ProxyLogging(
@@ -5940,154 +5934,6 @@ class _ManagedFileTableOverRows:
         ]
 
 
-def _setup_unscoped_list_files_route_over_real_hook(
-    mocker, monkeypatch, llm_router: Router, rows
-):
-    """Wire GET /v1/files to a real managed-files hook over `rows`, with no provider
-    credentials in the process. The neighbouring setup stubs the hook with a
-    MagicMock, so it cannot see anything past the route's argument plumbing."""
-    import litellm.proxy.proxy_server as ps
-    from litellm.proxy._types import LitellmUserRoles
-    from litellm_enterprise.proxy.hooks.managed_files import (
-        PROXY_LiteLLMManagedFiles,
-    )
-
-    for env_var in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_ORGANIZATION"):
-        monkeypatch.delenv(env_var, raising=False)
-    monkeypatch.setattr(litellm, "api_key", None, raising=False)
-    monkeypatch.setattr(litellm, "openai_key", None, raising=False)
-
-    managed_files = PROXY_LiteLLMManagedFiles(
-        internal_usage_cache=MagicMock(), prisma_client=MagicMock()
-    )
-    managed_file_table = _ManagedFileTableOverRows(rows)
-    managed_files.prisma_client.db.litellm_managedfiletable = managed_file_table
-    managed_files.prisma_client.db.query_raw = managed_file_table.query_raw
-
-    proxy_logging_obj = setup_proxy_logging_object(monkeypatch, llm_router)
-    proxy_logging_obj.proxy_hook_mapping["managed_files"] = managed_files
-    proxy_logging_obj.update_request_status = mocker.AsyncMock()
-    proxy_logging_obj.post_call_success_hook = mocker.AsyncMock(return_value=None)
-    proxy_logging_obj.post_call_failure_hook = mocker.AsyncMock()
-    monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
-    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
-    monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
-
-    provider_list = mocker.patch.object(litellm, "afile_list", new=mocker.AsyncMock())
-
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key",
-        user_role=LitellmUserRoles.INTERNAL_USER,
-        user_id="test-user",
-    )
-    return proxy_logging_obj, provider_list
-
-
-def test_unscoped_list_files_reads_the_store_without_any_provider_key(
-    mocker: MockerFixture, monkeypatch, llm_router: Router
-):
-    """The exact shape `client.files.list()` produces, with no target_model_names, no
-    provider and no OPENAI_API_KEY in the process, must return the caller's managed
-    files instead of falling through to a keyless provider client (#35362)."""
-    proxy_logging_obj, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, [_managed_file_row("unified-file-1")]
-    )
-
-    response = _get_unscoped_list_files("")
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["unified-file-1"]
-    provider_list.assert_not_awaited()
-    proxy_logging_obj.post_call_failure_hook.assert_not_called()
-
-
-def test_unscoped_list_files_returns_unified_ids_for_rows_storing_a_raw_provider_id(
-    mocker: MockerFixture, monkeypatch, llm_router: Router
-):
-    """Batch output rows store the provider's file object, whose id is a raw `file-`
-    the caller cannot act on. The listing hands back the row's unified id so
-    files.retrieve and files.content work on what it returned."""
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        llm_router,
-        [_managed_file_row("unified-batch-output", stored_file_id="file-raw-provider-123")],
-    )
-
-    response = _get_unscoped_list_files("")
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["unified-batch-output"]
-    assert response.json()["data"][0]["filename"] == "batch.jsonl"
-
-
-def test_unscoped_list_files_does_not_leak_another_callers_files(
-    mocker: MockerFixture, monkeypatch, llm_router: Router
-):
-    """Listing without a model pinned is still owner-scoped."""
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        llm_router,
-        [
-            _managed_file_row("unified-mine"),
-            _managed_file_row("unified-theirs", created_by="other-user"),
-        ],
-    )
-
-    response = _get_unscoped_list_files("")
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["unified-mine"]
-
-
-def test_scoped_list_files_still_resolves_deployment_credentials_for_an_admin(
-    mocker: MockerFixture, monkeypatch, llm_router: Router
-):
-    """target_model_names keeps routing an admin to the provider on deployment credentials, so
-    the unscoped path does not swallow that route."""
-    import litellm.proxy.proxy_server as ps
-
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, [_managed_file_row("unified-file-1")]
-    )
-    provider_list.return_value = []
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key", user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin-user"
-    )
-
-    response = _get_unscoped_list_files("?target_model_names=gpt-3.5-turbo")
-
-    assert response.status_code == 200, response.text
-    provider_list.assert_awaited_once()
-    assert provider_list.await_args.kwargs["custom_llm_provider"] == "openai"
-    assert provider_list.await_args.kwargs["api_key"] == "openai_api_key"
-
-
-def test_scoped_list_files_lists_only_the_callers_files_for_a_non_admin(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    import litellm.proxy.proxy_server as ps
-
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        llm_router,
-        [
-            _managed_file_row("unified-mine", model_mappings={"gpt-3.5-turbo-id": "file-mine"}),
-            _managed_file_row("unified-theirs", created_by="other-user", model_mappings={"gpt-3.5-turbo-id": "f"}),
-        ],
-    )
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key", user_role=LitellmUserRoles.INTERNAL_USER, user_id="test-user"
-    )
-
-    response: Final = _get_unscoped_list_files("?target_model_names=gpt-3.5-turbo")
-
-    assert _listed_ids(response) == ["unified-mine"]
-    provider_list.assert_not_awaited()
-
-
 def _post_user_data_file() -> httpx.Response:
     return client.post(
         "/v1/files",
@@ -6746,46 +6592,6 @@ _MANAGED_ID_ROUTING_HINTS: Final = pytest.mark.parametrize(
 )
 
 
-@pytest.fixture
-def stored_managed_file_table(monkeypatch: pytest.MonkeyPatch, llm_router: Router):
-    """Wire the single-file routes to the real managed files hook, registered as a callback the way the
-    proxy registers it, over one stored file the router's gpt-3.5-turbo deployment holds as file-victim-abc123."""
-    import litellm.proxy.proxy_server as ps
-    from litellm_enterprise.proxy.hooks.managed_files import PROXY_LiteLLMManagedFiles
-
-    managed_files: Final = PROXY_LiteLLMManagedFiles(internal_usage_cache=DualCache(), prisma_client=MagicMock())
-    managed_file_table: Final = _ManagedFileTableOverRows(
-        [
-            LiteLLM_ManagedFileTable(
-                unified_file_id=_unified_managed_file_id(),
-                file_object=OpenAIFileObject(
-                    id="file-victim-abc123",
-                    object="file",
-                    bytes=27,
-                    created_at=1234567890,
-                    filename="hello.txt",
-                    purpose="user_data",
-                    status="processed",
-                ),
-                model_mappings={"gpt-3.5-turbo-id": "file-victim-abc123"},
-                flat_model_file_ids=["file-victim-abc123"],
-                created_by="test-user",
-            )
-        ]
-    )
-    managed_files.prisma_client.db.litellm_managedfiletable = managed_file_table
-    setup_proxy_logging_object(monkeypatch, llm_router).proxy_hook_mapping["managed_files"] = managed_files
-    monkeypatch.setattr(litellm, "callbacks", [managed_files])
-    monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
-    ProxyLogging._callback_capabilities_cache.clear()
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key", user_role=LitellmUserRoles.PROXY_ADMIN, user_id="test-user"
-    )
-    yield managed_file_table
-    app.dependency_overrides.pop(ps.user_api_key_auth, None)
-    ProxyLogging._callback_capabilities_cache.clear()
-
-
 def _openai_answering_404_for(upstream: respx.MockRouter, file_id: str) -> respx.Route:
     return upstream.route(url__startswith=f"https://api.openai.com/v1/files/{file_id}").mock(
         return_value=httpx.Response(
@@ -6793,76 +6599,6 @@ def _openai_answering_404_for(upstream: respx.MockRouter, file_id: str) -> respx
             json={"error": {"message": f"No such File object: {file_id}", "type": "invalid_request_error"}},
         )
     )
-
-
-@_MANAGED_ID_ROUTING_HINTS
-def test_retrieve_managed_file_ignores_a_model_routing_hint(
-    stored_managed_file_table: _ManagedFileTableOverRows, routing_headers: dict[str, str], routing_query: str
-):
-    """A model named by the x-litellm-model header or ?model= routes a raw provider file id, so a managed
-    id sent with one still resolves through the managed files hook instead of reaching the provider as is."""
-    file_id: Final = _unified_managed_file_id()
-
-    with respx.mock(assert_all_called=False) as upstream:
-        managed_id_upstream: Final = _openai_answering_404_for(upstream, file_id)
-        response: Final = _call_managed_file_route("GET", f"/v1/files/{file_id}{routing_query}", routing_headers)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "id": file_id,
-        "object": "file",
-        "bytes": 27,
-        "created_at": 1234567890,
-        "filename": "hello.txt",
-        "purpose": "user_data",
-        "status": "processed",
-        "expires_at": None,
-        "status_details": None,
-    }
-    assert managed_id_upstream.call_count == 0
-
-
-@_MANAGED_ID_ROUTING_HINTS
-def test_get_managed_file_content_ignores_a_model_routing_hint(
-    stored_managed_file_table: _ManagedFileTableOverRows, routing_headers: dict[str, str], routing_query: str
-):
-    file_id: Final = _unified_managed_file_id()
-
-    with respx.mock(assert_all_called=False) as upstream:
-        managed_id_upstream: Final = _openai_answering_404_for(upstream, file_id)
-        provider_content: Final = upstream.get("https://api.openai.com/v1/files/file-victim-abc123/content").mock(
-            return_value=httpx.Response(status_code=200, content=b"hello from the managed file")
-        )
-        response: Final = _call_managed_file_route(
-            "GET", f"/v1/files/{file_id}/content{routing_query}", routing_headers
-        )
-
-    assert response.status_code == 200, response.text
-    assert response.content == b"hello from the managed file"
-    assert provider_content.call_count == 1
-    assert managed_id_upstream.call_count == 0
-
-
-@_MANAGED_ID_ROUTING_HINTS
-def test_delete_managed_file_ignores_a_model_routing_hint(
-    stored_managed_file_table: _ManagedFileTableOverRows, routing_headers: dict[str, str], routing_query: str
-):
-    file_id: Final = _unified_managed_file_id()
-
-    with respx.mock(assert_all_called=False) as upstream:
-        managed_id_upstream: Final = _openai_answering_404_for(upstream, file_id)
-        provider_delete: Final = upstream.delete("https://api.openai.com/v1/files/file-victim-abc123").mock(
-            return_value=httpx.Response(
-                status_code=200, json={"id": "file-victim-abc123", "object": "file", "deleted": True}
-            )
-        )
-        response: Final = _call_managed_file_route("DELETE", f"/v1/files/{file_id}{routing_query}", routing_headers)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {"id": file_id, "object": "file", "deleted": True}
-    assert provider_delete.call_count == 1
-    assert managed_id_upstream.call_count == 0
-    assert stored_managed_file_table.rows == []
 
 
 def _retrieve_and_delete_provider_bodies(file_id: str) -> pytest.MarkDecorator:
@@ -6887,45 +6623,6 @@ def _retrieve_and_delete_provider_bodies(file_id: str) -> pytest.MarkDecorator:
         ],
         ids=["retrieve", "delete"],
     )
-
-
-@_retrieve_and_delete_provider_bodies("file-raw-xyz789")
-@_ROUTING_HINTS
-def test_raw_provider_file_id_still_goes_to_the_hinted_model_when_managed_files_are_on(
-    stored_managed_file_table: _ManagedFileTableOverRows,
-    monkeypatch: pytest.MonkeyPatch,
-    method: str,
-    provider_body: dict[str, object],
-    routing_headers: dict[str, str],
-    routing_query: str,
-):
-    monkeypatch.setattr(
-        "litellm.proxy.proxy_server.llm_router",
-        Router(
-            model_list=[
-                {
-                    "model_name": "gpt-3.5-turbo",
-                    "litellm_params": {
-                        "model": "litellm_proxy/gpt-3.5-turbo",
-                        "api_key": "upstream-proxy-key",
-                        "api_base": "https://upstream-proxy.test",
-                    },
-                    "model_info": {"id": "upstream-gpt-3.5-turbo-id"},
-                }
-            ]
-        ),
-    )
-
-    with respx.mock(assert_all_called=False) as upstream:
-        provider_file: Final = upstream.route(
-            method=method, url__startswith="https://upstream-proxy.test/files/file-raw-xyz789"
-        ).mock(return_value=httpx.Response(status_code=200, json=provider_body))
-        response: Final = _call_managed_file_route(method, f"/v1/files/file-raw-xyz789{routing_query}", routing_headers)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == provider_body
-    assert provider_file.call_count == 1
-    assert provider_file.calls.last.request.headers["authorization"] == "Bearer upstream-proxy-key"
 
 
 _PLAIN_UPLOAD_ID: Final = "file-team-a-payroll"
@@ -6974,41 +6671,6 @@ _SHARED_ACCOUNTS: Final = pytest.mark.parametrize(
 _LISTING_NOW: Final = datetime.fromtimestamp(2000000000, tz=timezone.utc)
 
 
-@pytest.fixture
-def plain_upload_proxy(monkeypatch: pytest.MonkeyPatch, llm_router: Router) -> Iterator[_ManagedFileTableOverRows]:
-    """The real managed files hook over an empty table at a fixed clock, with require_managed_files left at its
-    default and every upload, list, read and delete answered by a shared OpenAI or Anthropic account."""
-    from litellm_enterprise.proxy.hooks.managed_files import PROXY_LiteLLMManagedFiles
-
-    import litellm.proxy.proxy_server as ps
-
-    managed_files: Final = PROXY_LiteLLMManagedFiles(
-        internal_usage_cache=DualCache(), prisma_client=MagicMock(), clock=lambda: _LISTING_NOW
-    )
-    managed_file_table: Final = _ManagedFileTableOverRows([])
-    managed_files.prisma_client.db.litellm_managedfiletable = managed_file_table
-    managed_files.prisma_client.db.query_raw = managed_file_table.query_raw
-    proxy_logging_obj: Final = setup_proxy_logging_object(monkeypatch, llm_router)
-    proxy_logging_obj.proxy_hook_mapping["managed_files"] = managed_files
-    monkeypatch.setattr(litellm, "callbacks", [managed_files])
-    monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
-    monkeypatch.setattr("litellm.require_managed_files", False)
-    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-shared-account")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-shared-account")
-    monkeypatch.setattr(
-        "litellm.proxy.openai_files_endpoints.files_endpoints.files_config",
-        [
-            {"custom_llm_provider": "openai", "api_key": "sk-shared-account"},
-            {"custom_llm_provider": "anthropic", "api_key": "sk-ant-shared-account"},
-        ],
-    )
-    ProxyLogging._callback_capabilities_cache.clear()
-    yield managed_file_table
-    app.dependency_overrides.pop(ps.user_api_key_auth, None)
-    ProxyLogging._callback_capabilities_cache.clear()
-
-
 def _as_team_member(user_id: str, team_id: str) -> dict[str, str]:
     import litellm.proxy.proxy_server as ps
 
@@ -7053,69 +6715,6 @@ def _listed_ids(response: httpx.Response) -> list[str]:
     return [file["id"] for file in response.json()["data"]]
 
 
-@_SHARED_ACCOUNTS
-def test_another_team_cannot_list_read_or_delete_a_plain_upload(
-    plain_upload_proxy: _ManagedFileTableOverRows, account: _SharedAccount
-) -> None:
-    with respx.mock(assert_all_called=False) as upstream:
-        shared_account: Final = _mock_shared_account(upstream, account)
-        uploaded: Final = _upload_payroll_as_team_a(account)
-        listed: Final = client.get(
-            f"/v1/files?provider={account.provider}", headers=_as_team_member("user-b", "team-b")
-        )
-        retrieved: Final = client.get(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}?provider={account.provider}", headers=_as_team_member("user-b", "team-b")
-        )
-        read: Final = client.get(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}/content?provider={account.provider}",
-            headers=_as_team_member("user-b", "team-b"),
-        )
-        deleted: Final = client.delete(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}?provider={account.provider}", headers=_as_team_member("user-b", "team-b")
-        )
-
-    assert uploaded.status_code == 200, uploaded.text
-    assert _listed_ids(listed) == []
-    assert shared_account["list"].call_count == 0
-    assert retrieved.status_code == 403, retrieved.text
-    assert shared_account["retrieve"].call_count == 0
-    assert read.status_code == 403, read.text
-    assert deleted.status_code == 403, deleted.text
-    assert shared_account["content"].call_count == 0
-    assert shared_account["delete"].call_count == 0
-
-
-@_SHARED_ACCOUNTS
-def test_the_uploading_team_lists_reads_and_deletes_its_plain_upload(
-    plain_upload_proxy: _ManagedFileTableOverRows, account: _SharedAccount
-) -> None:
-    with respx.mock(assert_all_called=False) as upstream:
-        shared_account: Final = _mock_shared_account(upstream, account)
-        uploaded: Final = _upload_payroll_as_team_a(account)
-        listed: Final = client.get(
-            f"/v1/files?provider={account.provider}", headers=_as_team_member("user-c", "team-a")
-        )
-        read: Final = client.get(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}/content?provider={account.provider}",
-            headers=_as_team_member("user-c", "team-a"),
-        )
-        deleted: Final = client.delete(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}?provider={account.provider}", headers=_as_team_member("user-a", "team-a")
-        )
-        listed_after_delete: Final = client.get(
-            f"/v1/files?provider={account.provider}", headers=_as_team_member("user-a", "team-a")
-        )
-
-    assert uploaded.status_code == 200, uploaded.text
-    assert uploaded.json()["id"] == _PLAIN_UPLOAD_ID
-    assert _listed_ids(listed) == [_PLAIN_UPLOAD_ID]
-    assert read.status_code == 200, read.text
-    assert read.content == b'{"salary": 100}'
-    assert deleted.status_code == 200, deleted.text
-    assert shared_account["delete"].call_count == 1
-    assert _listed_ids(listed_after_delete) == []
-
-
 def _upload_payroll_through_the_shared_model_as_team_a() -> httpx.Response:
     return client.post(
         "/v1/files",
@@ -7123,145 +6722,6 @@ def _upload_payroll_through_the_shared_model_as_team_a() -> httpx.Response:
         data={"purpose": "user_data", "model": "gpt-3.5-turbo"},
         headers=_as_team_member("user-a", "team-a"),
     )
-
-
-def test_wildcard_upload_is_listed_for_its_model_and_provider(
-    plain_upload_proxy: _ManagedFileTableOverRows, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "litellm.proxy.proxy_server.llm_router",
-        Router(
-            model_list=[
-                {"model_name": "*", "litellm_params": {"model": "openai/*", "api_key": "test-key"}},
-                {"model_name": "explicit", "litellm_params": {"model": "anthropic/test", "api_key": "test-key"}},
-            ]
-        ),
-    )
-    owner: Final = _as_team_member("user-a", "team-a")
-    with respx.mock(assert_all_called=False) as upstream:
-        _mock_shared_account(upstream, _OPENAI_ACCOUNT)
-        _mock_shared_account(upstream, _ANTHROPIC_ACCOUNT)
-
-        def upload(model: str) -> str:
-            response: Final = client.post(
-                "/v1/files",
-                data={"purpose": "user_data", "model": model},
-                files={"file": ("test.txt", b"test", "text/plain")},
-                headers=owner,
-            )
-            assert response.status_code == 200, response.text
-            return str(response.json()["id"])
-
-        older, explicit, newer = (upload(model) for model in ("routed-a", "explicit", "routed-b"))
-        assert _listed_ids(client.get("/v1/files?model=routed-a", headers=owner)) == [older]
-        assert _listed_ids(client.get("/v1/files?provider=anthropic", headers=owner)) == [explicit]
-        first: Final = client.get("/v1/files?provider=openai&limit=1", headers=owner)
-        assert _listed_ids(first) == [newer]
-        assert first.json()["has_more"] is True
-        next_page: Final = client.get("/v1/files", params={"provider": "openai", "after": newer}, headers=owner)
-        assert _listed_ids(next_page) == [older]
-        assert next_page.json()["has_more"] is False
-        assert _listed_ids(client.get("/v1/files?provider=openai", headers=_as_team_member("user-b", "team-b"))) == []
-
-
-def test_managed_listing_skips_expired_rows_in_both_cursor_directions(
-    plain_upload_proxy: _ManagedFileTableOverRows,
-) -> None:
-    now: Final = int(_LISTING_NOW.timestamp())
-    plain_upload_proxy.rows.extend(
-        _managed_file_row(f"f{index}", model_mappings={"gpt-3.5-turbo-id": f"p{index}"}, expires_at=expiry)
-        for index, expiry in enumerate((now - 1, None, now, now + 1, now - 1))
-    )
-    owner: Final = _as_team_member("test-user", "team-a")
-
-    def page(**params: str) -> tuple[list[str], bool]:
-        response: Final = client.get("/v1/files", params={"provider": "openai", "limit": "1", **params}, headers=owner)
-        return _listed_ids(response), response.json()["has_more"]
-
-    assert page() == (["f1"], True)
-    assert page(after="f1") == (["f3"], False)
-    assert page(before_id="f3") == (["f1"], False)
-    assert page(after="f3") == ([], False)
-
-
-def test_managed_listing_keeps_an_expired_first_copy_while_another_copy_lives(
-    plain_upload_proxy: _ManagedFileTableOverRows,
-) -> None:
-    plain_upload_proxy.rows.append(
-        _managed_file_row(
-            "two-copies",
-            model_mappings={"gpt-3.5-turbo-id": "p1", "other-deployment-id": "p2"},
-            expires_at=int(_LISTING_NOW.timestamp()) - 1,
-        )
-    )
-
-    listed: Final = client.get("/v1/files?provider=openai", headers=_as_team_member("test-user", "team-a"))
-
-    assert _listed_ids(listed) == ["two-copies"]
-
-
-@pytest.mark.parametrize("id_kind", ["raw provider id", "model-routed id"])
-def test_another_team_cannot_read_or_delete_a_model_routed_upload(
-    plain_upload_proxy: _ManagedFileTableOverRows, id_kind: str
-) -> None:
-    with respx.mock(assert_all_called=False) as upstream:
-        shared_account: Final = _mock_shared_account(upstream, _OPENAI_ACCOUNT)
-        uploaded: Final = _upload_payroll_through_the_shared_model_as_team_a()
-        assert uploaded.status_code == 200, uploaded.text
-        routed_id: Final = uploaded.json()["id"]
-        file_id: Final = _PLAIN_UPLOAD_ID if id_kind == "raw provider id" else routed_id
-        read: Final = client.get(
-            f"/v1/files/{file_id}/content?model=gpt-3.5-turbo", headers=_as_team_member("user-b", "team-b")
-        )
-        deleted: Final = client.delete(
-            f"/v1/files/{file_id}?model=gpt-3.5-turbo", headers=_as_team_member("user-b", "team-b")
-        )
-        teammate_read: Final = client.get(
-            f"/v1/files/{routed_id}/content?model=gpt-3.5-turbo", headers=_as_team_member("user-c", "team-a")
-        )
-        owner_listed: Final = client.get("/v1/files?model=gpt-3.5-turbo", headers=_as_team_member("user-a", "team-a"))
-        owner_deleted: Final = client.delete(
-            f"/v1/files/{file_id}?model=gpt-3.5-turbo", headers=_as_team_member("user-a", "team-a")
-        )
-        listed_after_delete: Final = client.get(
-            "/v1/files?model=gpt-3.5-turbo", headers=_as_team_member("user-a", "team-a")
-        )
-
-    assert routed_id != _PLAIN_UPLOAD_ID
-    assert read.status_code == 403, read.text
-    assert deleted.status_code == 403, deleted.text
-    assert teammate_read.status_code == 200, teammate_read.text
-    assert teammate_read.content == b'{"salary": 100}'
-    assert shared_account["content"].call_count == 1
-    assert _listed_ids(owner_listed) == [routed_id]
-    assert owner_deleted.status_code == 200, owner_deleted.text
-    assert shared_account["delete"].call_count == 1
-    assert _listed_ids(listed_after_delete) == []
-
-
-def test_another_team_cannot_read_a_load_balanced_batch_upload(
-    plain_upload_proxy: _ManagedFileTableOverRows, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(litellm, "enable_loadbalancing_on_batch_endpoints", True)
-    batch_row: Final = (
-        b'{"custom_id": "r", "method": "POST", "url": "/v1/chat/completions", "body": {"model": "gpt-3.5-turbo"}}'
-    )
-    with respx.mock(assert_all_called=False) as upstream:
-        shared_account: Final = _mock_shared_account(upstream, _OPENAI_ACCOUNT)
-        uploaded: Final = client.post(
-            "/v1/files?provider=openai",
-            files={"file": ("payroll-private.jsonl", batch_row, "application/jsonl")},
-            data={"purpose": "batch"},
-            headers=_as_team_member("user-a", "team-a"),
-        )
-        read: Final = client.get(
-            f"/v1/files/{_PLAIN_UPLOAD_ID}/content?provider=openai", headers=_as_team_member("user-b", "team-b")
-        )
-
-    assert uploaded.status_code == 200, uploaded.text
-    assert uploaded.json()["id"] == _PLAIN_UPLOAD_ID
-    assert read.status_code == 403, read.text
-    assert shared_account["content"].call_count == 0
 
 
 @_retrieve_and_delete_provider_bodies(_unified_managed_file_id())
@@ -7802,70 +7262,6 @@ def _list_files_as_test_user(path: str, params: dict[str, str], headers: dict[st
         app.dependency_overrides.pop(ps.user_api_key_auth, None)
 
 
-@pytest.mark.parametrize(
-    ("path", "params", "headers", "expected_ids"),
-    [
-        ("/openai/v1/files", {}, {}, ["unified-gpt-newer", "unified-gpt-older"]),
-        ("/v1/files", {"provider": "azure"}, {}, ["unified-azure"]),
-        ("/v1/files", {}, {"custom-llm-provider": "gemini"}, ["unified-gemini"]),
-        ("/v1/files", {"target_model_names": "gemini-2.0-flash"}, {}, ["unified-gemini"]),
-        ("/v1/files", {}, {"x-litellm-model": "gpt-3.5-turbo"}, ["unified-gpt-newer", "unified-gpt-older"]),
-        ("/v1/files", {}, {}, ["unified-gpt-newer", "unified-azure", "unified-gemini", "unified-gpt-older"]),
-    ],
-    ids=["provider-path", "provider-query", "provider-header", "target-model-names", "model-header", "no-provider"],
-)
-def test_require_managed_files_lists_the_callers_files_on_the_named_provider_or_model(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    llm_router: Router,
-    path: str,
-    params: dict[str, str],
-    headers: dict[str, str],
-    expected_ids: list[str],
-) -> None:
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(path, params, headers)
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == expected_ids
-    provider_list.assert_not_awaited()
-
-
-def test_require_managed_files_lists_a_teammates_files_on_the_provider_and_no_other_teams(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    import litellm.proxy.proxy_server as ps
-    from litellm.proxy._types import LitellmUserRoles
-
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        llm_router,
-        [
-            _managed_file_row(
-                "unified-teammate", created_by="teammate", team_id="team-a", model_mappings={"gpt-3.5-turbo-id": "f-1"}
-            ),
-            _managed_file_row("unified-own", model_mappings={"gpt-3.5-turbo-id": "f-2"}),
-            _managed_file_row(
-                "unified-other-team", created_by="outsider", team_id="team-b", model_mappings={"gpt-3.5-turbo-id": "f-3"}
-            ),
-        ],
-    )
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key", user_role=LitellmUserRoles.INTERNAL_USER, user_id="test-user", team_id="team-a"
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user("/openai/v1/files", {}, {})
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["unified-teammate", "unified-own"]
-
-
 def _router_with_wildcard_and_unprefixed_anthropic_deployments() -> Router:
     unprefixed_anthropic_model: Final = next(model for model in sorted(litellm.anthropic_models) if "/" not in model)
     return Router(
@@ -7928,68 +7324,6 @@ def _callers_files_on_wildcard_unprefixed_and_passthrough_deployments() -> list[
     ]
 
 
-@pytest.mark.parametrize(
-    ("path", "params", "headers", "expected_ids"),
-    [
-        (
-            "/v1/files",
-            {"target_model_names": "anthropic/claude-haiku-5-5"},
-            {},
-            ["unified-wildcard", "unified-wildcard-storage"],
-        ),
-        (
-            "/v1/files",
-            {},
-            {"x-litellm-model": "anthropic/claude-haiku-5-5"},
-            ["unified-wildcard", "unified-wildcard-storage"],
-        ),
-        (
-            "/anthropic/v1/files",
-            {},
-            {},
-            [
-                "unified-wildcard",
-                "unified-unprefixed",
-                "unified-storage",
-                "unified-wildcard-storage",
-                "unified-alias-storage",
-                "unified-group-storage",
-            ],
-        ),
-        ("/openai/v1/files", {}, {}, ["unified-gpt", "unified-passthrough"]),
-        ("/v1/files", {"target_model_names": "claude-unprefixed"}, {}, ["unified-unprefixed", "unified-storage"]),
-    ],
-    ids=[
-        "wildcard-target-model-names",
-        "wildcard-model-header",
-        "unprefixed-provider",
-        "passthrough-provider",
-        "storage-backed-model",
-    ],
-)
-def test_require_managed_files_lists_the_callers_files_wherever_the_router_put_them(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    params: dict[str, str],
-    headers: dict[str, str],
-    expected_ids: list[str],
-) -> None:
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        _router_with_wildcard_and_unprefixed_anthropic_deployments(),
-        _callers_files_on_wildcard_unprefixed_and_passthrough_deployments(),
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(path, params, headers)
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == expected_ids
-    provider_list.assert_not_awaited()
-
-
 def _router_with_a_catch_all_openai_deployment() -> Router:
     unprefixed_anthropic_model: Final = next(model for model in sorted(litellm.anthropic_models) if "/" not in model)
     return Router(
@@ -8013,279 +7347,3 @@ def _router_with_a_catch_all_openai_deployment() -> Router:
     )
 
 
-@pytest.mark.parametrize(
-    ("path", "expected_ids"),
-    [
-        ("/openai/v1/files", ["unified-gpt", "unified-catch-all-storage"]),
-        ("/anthropic/v1/files", ["unified-unprefixed", "unified-storage"]),
-    ],
-    ids=["catch-all-provider", "explicit-provider"],
-)
-def test_require_managed_files_keeps_a_catch_all_route_from_claiming_files_on_other_providers(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    expected_ids: list[str],
-) -> None:
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        _router_with_a_catch_all_openai_deployment(),
-        [
-            _managed_file_row("unified-unprefixed", model_mappings={"claude-unprefixed-id": "file-unprefixed"}),
-            _managed_file_row("unified-gpt", model_mappings={"gpt-3.5-turbo-id": "file-gpt"}),
-            _managed_file_row(
-                "unified-storage",
-                model_mappings={"claude-unprefixed": "litellm_db://unified-storage"},
-                storage_backend="litellm_db",
-            ),
-            _managed_file_row(
-                "unified-catch-all-storage",
-                model_mappings={"model-only-the-catch-all-serves": "litellm_db://unified-catch-all-storage"},
-                storage_backend="litellm_db",
-            ),
-        ],
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(path, {}, {})
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == expected_ids
-    provider_list.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("path", "params"),
-    [
-        ("/antropic/v1/files", {}),
-        ("/openai/v1/files", {"after": "unified-gpt", "after_id": "unified-wildcard"}),
-        ("/v1/files", {"target_model_names": "gpt-3.5-turbo,claude-unprefixed"}),
-    ],
-    ids=["unknown-provider", "conflicting-after-cursors", "two-target-model-names"],
-)
-def test_require_managed_files_rejects_a_list_it_cannot_scope(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, path: str, params: dict[str, str]
-) -> None:
-    _, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        _router_with_wildcard_and_unprefixed_anthropic_deployments(),
-        _callers_files_on_wildcard_unprefixed_and_passthrough_deployments(),
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(path, params, {})
-
-    assert response.status_code == 400, response.text
-    provider_list.assert_not_awaited()
-
-
-@pytest.mark.parametrize("cursor_param", ["after", "after_id"])
-def test_require_managed_files_pages_a_provider_list_with_either_cursor_param(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router, cursor_param: str
-) -> None:
-    import litellm.proxy.proxy_server as ps
-
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    try:
-        first_page: Final = client.get(
-            "/openai/v1/files", params={"limit": "1"}, headers={"Authorization": "Bearer test-key"}
-        )
-        second_page: Final = client.get(
-            "/openai/v1/files",
-            params={"limit": "1", cursor_param: first_page.json()["last_id"]},
-            headers={"Authorization": "Bearer test-key"},
-        )
-    finally:
-        app.dependency_overrides.pop(ps.user_api_key_auth, None)
-
-    assert (first_page.status_code, second_page.status_code) == (200, 200), (first_page.text, second_page.text)
-    assert [file["id"] for file in first_page.json()["data"]] == ["unified-gpt-newer"]
-    assert first_page.json()["has_more"] is True
-    assert [file["id"] for file in second_page.json()["data"]] == ["unified-gpt-older"]
-    assert second_page.json()["has_more"] is False
-
-
-def test_require_managed_files_pages_toward_newer_files_with_before_id(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    import litellm.proxy.proxy_server as ps
-
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    try:
-        page_before_oldest: Final = client.get(
-            "/v1/files",
-            params={"limit": "2", "before_id": "unified-gpt-older"},
-            headers={"Authorization": "Bearer test-key"},
-        )
-        newest_page: Final = client.get(
-            "/v1/files",
-            params={"limit": "2", "before_id": page_before_oldest.json()["first_id"]},
-            headers={"Authorization": "Bearer test-key"},
-        )
-    finally:
-        app.dependency_overrides.pop(ps.user_api_key_auth, None)
-
-    assert (page_before_oldest.status_code, newest_page.status_code) == (200, 200), (
-        page_before_oldest.text,
-        newest_page.text,
-    )
-    assert [file["id"] for file in page_before_oldest.json()["data"]] == ["unified-azure", "unified-gemini"]
-    assert page_before_oldest.json()["has_more"] is True
-    assert [file["id"] for file in newest_page.json()["data"]] == ["unified-gpt-newer"]
-    assert newest_page.json()["has_more"] is False
-
-
-def test_managed_file_list_rejects_both_cursor_directions(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(
-        "/v1/files", {"after": "unified-gpt-newer", "before_id": "unified-gpt-older"}, {}
-    )
-
-    assert response.status_code == 400, response.text
-    assert "not both" in response.json()["error"]["message"]
-
-
-@pytest.mark.parametrize(
-    ("params", "headers"),
-    [({"target_model_names": "gemini-2.0-flash"}, {}), ({}, {"x-litellm-model": "gemini-2.0-flash"})],
-    ids=["target-model-names", "model-header"],
-)
-def test_require_managed_files_list_rejects_a_model_the_key_cannot_use(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    llm_router: Router,
-    params: dict[str, str],
-    headers: dict[str, str],
-) -> None:
-    import litellm.proxy.proxy_server as ps
-
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key",
-        user_role=LitellmUserRoles.INTERNAL_USER,
-        user_id="test-user",
-        models=["gpt-3.5-turbo"],
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user("/v1/files", params, headers)
-
-    assert response.status_code == 403, response.text
-    assert "unified-gemini" not in response.text
-
-
-def test_require_managed_files_list_fails_closed_without_the_managed_files_hook(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    proxy_logging_obj, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    proxy_logging_obj.proxy_hook_mapping.pop("managed_files")
-    provider_list.return_value = [_managed_file("file-on-the-shared-key")]
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user("/openai/v1/files", {}, {})
-
-    assert response.status_code == 500, response.text
-    assert "file-on-the-shared-key" not in response.text
-    assert "require_managed_files cannot scope the list to the caller" in response.json()["error"]["message"]
-    provider_list.assert_not_awaited()
-
-
-@pytest.mark.parametrize("hook_loaded", [True, False], ids=["hook-loaded", "no-hook"])
-def test_require_managed_files_keeps_the_provider_list_for_an_admin(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    llm_router: Router,
-    hook_loaded: bool,
-) -> None:
-    import litellm.proxy.proxy_server as ps
-
-    proxy_logging_obj, provider_list = _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    if not hook_loaded:
-        proxy_logging_obj.proxy_hook_mapping.pop("managed_files")
-    provider_list.return_value = [_managed_file("file-on-the-shared-key")]
-    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
-        api_key="test-key", user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin-user"
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user("/anthropic/v1/files", {}, {})
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["file-on-the-shared-key"]
-
-
-def test_managed_file_list_without_require_managed_files_ignores_cursor_params_openai_does_not_define(
-    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, llm_router: Router
-) -> None:
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker, monkeypatch, llm_router, _callers_files_on_every_deployment()
-    )
-    monkeypatch.setattr("litellm.require_managed_files", False)
-
-    response: Final = _list_files_as_test_user(
-        "/v1/files", {"after": "unified-gpt-newer", "after_id": "unified-gemini", "before_id": "file-raw"}, {}
-    )
-
-    assert response.status_code == 200, response.text
-    assert [file["id"] for file in response.json()["data"]] == ["unified-azure", "unified-gemini", "unified-gpt-older"]
-
-
-@pytest.mark.parametrize(
-    ("path", "headers", "expected_count", "has_more"),
-    [
-        ("/anthropic/v1/files", {}, ANTHROPIC_DEFAULT_FILE_LIST_LIMIT, True),
-        ("/v1/files", {"x-litellm-model": "claude-unprefixed"}, ANTHROPIC_DEFAULT_FILE_LIST_LIMIT, True),
-        ("/anthropic/v1/files", {"x-litellm-model": "gpt-3.5-turbo"}, ANTHROPIC_DEFAULT_FILE_LIST_LIMIT + 1, False),
-        ("/v1/files", {}, 2 * (ANTHROPIC_DEFAULT_FILE_LIST_LIMIT + 1), False),
-    ],
-    ids=["anthropic-provider", "anthropic-model-header", "openai-model-header", "every-provider"],
-)
-def test_require_managed_files_pages_an_anthropic_list_at_the_anthropic_default_size(
-    mocker: MockerFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    headers: dict[str, str],
-    expected_count: int,
-    has_more: bool,
-) -> None:
-    _setup_unscoped_list_files_route_over_real_hook(
-        mocker,
-        monkeypatch,
-        _router_with_wildcard_and_unprefixed_anthropic_deployments(),
-        [
-            _managed_file_row(
-                f"unified-{deployment_id}-{index:03d}", model_mappings={deployment_id: f"file-{index:03d}"}
-            )
-            for deployment_id, index in itertools.product(
-                ("claude-unprefixed-id", "gpt-3.5-turbo-id"), range(ANTHROPIC_DEFAULT_FILE_LIST_LIMIT + 1)
-            )
-        ],
-    )
-    monkeypatch.setattr("litellm.require_managed_files", True)
-
-    response: Final = _list_files_as_test_user(path, {}, headers)
-
-    assert response.status_code == 200, response.text
-    assert (len(response.json()["data"]), response.json()["has_more"]) == (expected_count, has_more)

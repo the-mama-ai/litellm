@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Final
@@ -9,11 +9,9 @@ import httpx
 import pytest
 import respx
 from fastapi import HTTPException
-from litellm_enterprise.proxy.hooks.managed_files import _PROXY_LiteLLMManagedFiles
 
 import litellm
 from litellm import Router
-from litellm.caching.caching import DualCache
 from litellm.litellm_core_utils.fallback_generalizations import (
     get_fallback_generalization_rules,
     set_fallback_generalizations,
@@ -36,7 +34,7 @@ from litellm.proxy.openai_files_endpoints.common_utils import (
     team_deployment_the_caller_may_use,
 )
 from litellm.proxy.route_llm_request import ProxyModelNotFoundError
-from litellm.proxy.utils import InternalUsageCache, handle_exception_on_proxy
+from litellm.proxy.utils import handle_exception_on_proxy
 from litellm.types.utils import LiteLLMBatch
 from tests.unit.proxy.router_entry_point_stubs import route_entry_points_to_stubs
 
@@ -241,131 +239,8 @@ class _OneUnmanagedBatchRowTable:
 _GEMINI_BATCH_INPUT: Final = "gs://bucket/batches/publishers/google/models/gemini-3.5-flash-lite/batch.jsonl"
 
 
-def _unmanaged_batch_poller_setup(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    track_unmanaged_batch_cost: bool,
-    input_file_id: str,
-    batch_processed: bool,
-    deployed_model: str,
-    status: str = "validating",
-    age: timedelta = timedelta(0),
-    stored_model_id: str | None = None,
-) -> tuple[MagicMock, _OneUnmanagedBatchRowTable]:
-    from litellm_enterprise.proxy.common_utils.check_batch_cost import CheckBatchCost
-
-    import litellm.constants
-    import litellm.proxy.proxy_server as proxy_server_module
-
-    table: Final = _OneUnmanagedBatchRowTable(input_file_id, batch_processed, status, age, stored_model_id)
-    prisma_client: Final = MagicMock()
-    prisma_client.db.litellm_managedobjecttable = table
-    poller: Final = CheckBatchCost(
-        proxy_logging_obj=MagicMock(),
-        prisma_client=prisma_client,
-        llm_router=Router(
-            model_list=[
-                {
-                    "model_name": deployed_model,
-                    "litellm_params": {"model": f"vertex_ai/{deployed_model}"},
-                    "model_info": {"id": "vertex-batch-deployment"},
-                }
-            ]
-        ),
-        track_unmanaged_batch_cost=track_unmanaged_batch_cost,
-    )
-    poller.batch_processed_support_confirmed = True
-    monkeypatch.setattr(litellm.constants, "PROXY_BATCH_POLLING_ENABLED", True, raising=False)
-    monkeypatch.setattr(proxy_server_module, "scheduler", _FakeScheduler(_job_for(poller)), raising=False)
-    return prisma_client, table
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("track_unmanaged_batch_cost", "input_file_id", "batch_processed", "status", "deployed_model", "poller_owns_it"),
-    (
-        (True, _GEMINI_BATCH_INPUT, False, "validating", "gemini-3.5-flash-lite", True),
-        (True, _GEMINI_BATCH_INPUT, True, "complete", "gemini-3.5-flash-lite", False),
-        (False, _GEMINI_BATCH_INPUT, False, "validating", "gemini-3.5-flash-lite", False),
-        (True, _GEMINI_BATCH_INPUT, False, "stale_expired", "gemini-3.5-flash-lite", False),
-        (True, _GEMINI_BATCH_INPUT, False, "validating", "gemini-3.5-pro", False),
-        (True, "file-abc-123", False, "validating", "gemini-3.5-flash-lite", False),
-    ),
-    ids=(
-        "tracked_and_routable",
-        "already_retired_by_the_poller",
-        "unmanaged_tracking_off",
-        "given_up_by_the_poller",
-        "no_deployment_for_its_model",
-        "no_model_in_its_input_file",
-    ),
-)
-async def test_the_cost_poller_owns_an_unmanaged_batch_it_can_route_and_has_not_retired_or_given_up_on(
-    monkeypatch: pytest.MonkeyPatch,
-    track_unmanaged_batch_cost: bool,
-    input_file_id: str,
-    batch_processed: bool,
-    status: str,
-    deployed_model: str,
-    poller_owns_it: bool,
-):
-    from litellm.proxy.openai_files_endpoints.common_utils import batch_cost_poller_owns_unmanaged_batch
-
-    prisma_client, _ = _unmanaged_batch_poller_setup(
-        monkeypatch,
-        track_unmanaged_batch_cost=track_unmanaged_batch_cost,
-        input_file_id=input_file_id,
-        batch_processed=batch_processed,
-        status=status,
-        deployed_model=deployed_model,
-    )
-
-    assert await batch_cost_poller_owns_unmanaged_batch("8823717160934178816", prisma_client) is poller_owns_it
-
-
 _PAST_THE_GIVE_UP_AGE: Final = timedelta(days=15)
 _INSIDE_THE_GIVE_UP_AGE: Final = timedelta(days=13)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "age", "stored_model_id", "poller_owns_it"),
-    (
-        ("validating", _PAST_THE_GIVE_UP_AGE, None, False),
-        ("complete", _PAST_THE_GIVE_UP_AGE, None, True),
-        ("validating", _INSIDE_THE_GIVE_UP_AGE, None, True),
-        ("validating", timedelta(0), "vertex-batch-deployment", True),
-        ("validating", timedelta(0), "a-deployment-that-left-the-router", False),
-    ),
-    ids=(
-        "unfinished_past_the_give_up_age",
-        "finished_past_the_give_up_age",
-        "unfinished_inside_the_give_up_age",
-        "its_own_deployment_is_in_the_router",
-        "its_own_deployment_left_the_router",
-    ),
-)
-async def test_the_retrieve_bills_an_old_unfinished_batch_or_one_whose_own_deployment_left_the_router(
-    monkeypatch: pytest.MonkeyPatch,
-    status: str,
-    age: timedelta,
-    stored_model_id: str | None,
-    poller_owns_it: bool,
-):
-    from litellm.proxy.openai_files_endpoints.common_utils import batch_cost_poller_owns_unmanaged_batch
-
-    prisma_client, _ = _unmanaged_batch_poller_setup(
-        monkeypatch,
-        track_unmanaged_batch_cost=True,
-        input_file_id=_GEMINI_BATCH_INPUT,
-        batch_processed=False,
-        status=status,
-        age=age,
-        stored_model_id=stored_model_id,
-        deployed_model="gemini-3.5-flash-lite",
-    )
-
-    assert await batch_cost_poller_owns_unmanaged_batch("8823717160934178816", prisma_client) is poller_owns_it
 
 
 def _row_without_a_stored_batch(table: _OneUnmanagedBatchRowTable) -> None:
@@ -374,63 +249,6 @@ def _row_without_a_stored_batch(table: _OneUnmanagedBatchRowTable) -> None:
 
 def _unreadable_row(table: _OneUnmanagedBatchRowTable) -> None:
     table.find_first = AsyncMock(side_effect=RuntimeError("database unavailable"))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "break_the_row",
-    (_row_without_a_stored_batch, _unreadable_row),
-    ids=("row_without_a_stored_batch", "unreadable_row"),
-)
-async def test_no_cost_poller_owns_an_unmanaged_batch_whose_row_it_cannot_read(
-    monkeypatch: pytest.MonkeyPatch, break_the_row: Callable[[_OneUnmanagedBatchRowTable], None]
-):
-    from litellm.proxy.openai_files_endpoints.common_utils import batch_cost_poller_owns_unmanaged_batch
-
-    prisma_client, table = _unmanaged_batch_poller_setup(
-        monkeypatch,
-        track_unmanaged_batch_cost=True,
-        input_file_id=_GEMINI_BATCH_INPUT,
-        batch_processed=False,
-        deployed_model="gemini-3.5-flash-lite",
-    )
-    break_the_row(table)
-
-    assert await batch_cost_poller_owns_unmanaged_batch("8823717160934178816", prisma_client) is False
-
-
-@pytest.mark.asyncio
-async def test_a_retrieve_reads_no_batch_row_when_unmanaged_tracking_is_off(monkeypatch: pytest.MonkeyPatch):
-    from litellm.proxy.openai_files_endpoints.common_utils import batch_cost_poller_owns_unmanaged_batch
-
-    prisma_client, table = _unmanaged_batch_poller_setup(
-        monkeypatch,
-        track_unmanaged_batch_cost=False,
-        input_file_id=_GEMINI_BATCH_INPUT,
-        batch_processed=False,
-        deployed_model="gemini-3.5-flash-lite",
-    )
-    table.find_first = AsyncMock(side_effect=table.find_first)
-
-    assert await batch_cost_poller_owns_unmanaged_batch("8823717160934178816", prisma_client) is False
-    table.find_first.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_no_cost_poller_owns_an_unmanaged_batch_when_polling_is_off(monkeypatch: pytest.MonkeyPatch):
-    import litellm.constants
-    from litellm.proxy.openai_files_endpoints.common_utils import batch_cost_poller_owns_unmanaged_batch
-
-    prisma_client, _ = _unmanaged_batch_poller_setup(
-        monkeypatch,
-        track_unmanaged_batch_cost=True,
-        input_file_id=_GEMINI_BATCH_INPUT,
-        batch_processed=False,
-        deployed_model="gemini-3.5-flash-lite",
-    )
-    monkeypatch.setattr(litellm.constants, "PROXY_BATCH_POLLING_ENABLED", False, raising=False)
-
-    assert await batch_cost_poller_owns_unmanaged_batch("8823717160934178816", prisma_client) is False
 
 
 def _completed_batch() -> LiteLLMBatch:
@@ -697,140 +515,11 @@ def test_is_litellm_executed_batch_reads_the_llm_batch_id_prefix(decoded_unified
     assert is_litellm_executed_batch(decoded_unified_batch_id) is executed
 
 
-def _managed_files_hook(prisma_client: MagicMock) -> _PROXY_LiteLLMManagedFiles:
-    return _PROXY_LiteLLMManagedFiles(internal_usage_cache=InternalUsageCache(DualCache()), prisma_client=prisma_client)
-
-
 def _managed_object_prisma(db_batch_object: MagicMock | None) -> MagicMock:
     prisma_client: Final = MagicMock()
     prisma_client.db.litellm_managedobjecttable.find_first = AsyncMock(return_value=db_batch_object)
     prisma_client.db.litellm_managedobjecttable.update = AsyncMock()
     return prisma_client
-
-
-@pytest.mark.asyncio
-async def test_batch_status_sync_from_provider_to_database(caplog: pytest.LogCaptureFixture):
-    import json
-    import logging
-
-    from litellm.proxy.openai_files_endpoints.common_utils import (
-        get_batch_from_database,
-        update_batch_in_database,
-    )
-
-    batch_id: Final = "batch_test123"
-    unified_batch_id: Final = "litellm_proxy:test_unified_batch"
-    stored_row: Final = MagicMock(
-        unified_object_id=batch_id,
-        status="validating",
-        file_object=json.dumps(
-            {
-                "id": batch_id,
-                "object": "batch",
-                "status": "validating",
-                "endpoint": "/v1/chat/completions",
-                "input_file_id": "file-test123",
-                "completion_window": "24h",
-                "created_at": 1234567890,
-            }
-        ),
-    )
-    prisma_client: Final = _managed_object_prisma(stored_row)
-    managed_files: Final = _managed_files_hook(prisma_client)
-    logger: Final = logging.getLogger("test_batch_status_sync")
-
-    db_batch_object, response_batch = await get_batch_from_database(
-        batch_id=batch_id,
-        unified_batch_id=unified_batch_id,
-        managed_files_obj=managed_files,
-        prisma_client=prisma_client,
-        verbose_proxy_logger=logger,
-    )
-
-    prisma_client.db.litellm_managedobjecttable.find_first.assert_awaited_once_with(
-        where={"unified_object_id": batch_id}
-    )
-    assert db_batch_object is stored_row
-    assert isinstance(response_batch, LiteLLMBatch)
-    assert response_batch.id == batch_id
-    assert response_batch.status == "validating"
-    assert response_batch.input_file_id == "file-test123"
-
-    completed: Final = LiteLLMBatch(
-        id=batch_id,
-        object="batch",
-        status="completed",
-        endpoint="/v1/chat/completions",
-        input_file_id="file-test123",
-        completion_window="24h",
-        created_at=1234567890,
-        output_file_id="file-output123",
-    )
-    with caplog.at_level(logging.INFO, logger=logger.name):
-        await update_batch_in_database(
-            batch_id=batch_id,
-            unified_batch_id=unified_batch_id,
-            response=completed,
-            managed_files_obj=managed_files,
-            prisma_client=prisma_client,
-            verbose_proxy_logger=logger,
-            db_batch_object=db_batch_object,
-            operation="retrieve",
-            poller_owns_accounting=False,
-        )
-
-    update: Final = prisma_client.db.litellm_managedobjecttable.update
-    update.assert_awaited_once()
-    assert update.await_args.kwargs["where"] == {"unified_object_id": batch_id}
-    written: Final = update.await_args.kwargs["data"]
-    assert written["status"] == "complete"
-    assert written["batch_processed"] is True
-    assert written["updated_at"] is not None
-    assert json.loads(written["file_object"])["status"] == "completed"
-    assert json.loads(written["file_object"])["output_file_id"] == "file-output123"
-    assert f"Updating batch {batch_id} status from validating to completed" in caplog.messages
-
-
-@pytest.mark.asyncio
-async def test_batch_cancel_updates_database(caplog: pytest.LogCaptureFixture):
-    import json
-    import logging
-
-    from litellm.proxy.openai_files_endpoints.common_utils import update_batch_in_database
-
-    batch_id: Final = "batch_cancel_test"
-    cancelled: Final = LiteLLMBatch(
-        id=batch_id,
-        object="batch",
-        status="cancelled",
-        endpoint="/v1/chat/completions",
-        input_file_id="file-test123",
-        completion_window="24h",
-        created_at=1234567890,
-        cancelled_at=1234567999,
-    )
-    prisma_client: Final = _managed_object_prisma(None)
-    logger: Final = logging.getLogger("test_batch_cancel_updates_database")
-
-    with caplog.at_level(logging.INFO, logger=logger.name):
-        await update_batch_in_database(
-            batch_id=batch_id,
-            unified_batch_id="litellm_proxy:cancel_test",
-            response=cancelled,
-            managed_files_obj=_managed_files_hook(prisma_client),
-            prisma_client=prisma_client,
-            verbose_proxy_logger=logger,
-            operation="cancel",
-        )
-
-    update: Final = prisma_client.db.litellm_managedobjecttable.update
-    update.assert_awaited_once()
-    assert update.await_args.kwargs["where"] == {"unified_object_id": batch_id}
-    written: Final = update.await_args.kwargs["data"]
-    assert written["status"] == "cancelled"
-    assert "batch_processed" not in written
-    assert json.loads(written["file_object"])["cancelled_at"] == 1234567999
-    assert f"Updating batch {batch_id} status to cancelled after cancel" in caplog.messages
 
 
 def _team_openai_router(team_public_model_name: str, deployment_model: str) -> Router:

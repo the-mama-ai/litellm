@@ -301,7 +301,7 @@ quota_management.<behavior>.<variant>.<assertion>
               | matches_sum_of_logs | loses_no_spend | attributes_spend | writes_own_rows
               | writes_failure_row | attributes_provider | returns_cost | keeps_total | joins_key | reports_alias_and_email
               | health_rows_keep_service_account | retrieve_batch_cost_joins_retrieving_key
-              | poller_batch_cost_joins_creating_key | bills_under_request_session
+              | bills_under_request_session
   e.g.  quota_management.ratelimit.rpm.blocks_over_limit           exercised_on=[chat_completions, messages]
         quota_management.budget.key.blocks_over_limit              exercised_on=[chat_completions]
 ```

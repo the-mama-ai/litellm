@@ -19,7 +19,6 @@ from starlette.types import Message
 
 import litellm
 from litellm.caching.dual_cache import DualCache
-from litellm.enterprise.enterprise_hooks.openai_moderation import ENTERPRISE_OpenAI_Moderation
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
@@ -579,16 +578,6 @@ def test_v2_content_callbacks_cannot_be_silently_bypassed(
     assert upstream.called is not enforcing
     if not enforcing:
         assert response.content == b"native-response"
-
-
-def test_legacy_moderation_cannot_be_silently_bypassed(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
-) -> None:
-    monkeypatch.setattr(litellm, "callbacks", [ENTERPRISE_OpenAI_Moderation()])
-    respx_mock.post(f"{_BASE}/{_RUN}").respond(content=b"\x08\x01")
-    response: Final = client.post(f"/cursor-cli/{_RUN}", headers=_HEADERS, content=b"\xff")
-    assert response.status_code == 403, response.text
-    assert not respx_mock.calls
 
 
 def test_attached_model_policies_cannot_be_bypassed_without_a_parsed_model(

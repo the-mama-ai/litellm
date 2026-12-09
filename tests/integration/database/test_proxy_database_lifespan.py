@@ -154,7 +154,7 @@ def test_proxy_lifespan_releases_database_resources(tmp_path: Path, mode: Mode, 
             "LITELLM_TELEMETRY_ENABLED": "false",
             "PRISMA_HEALTH_WATCHDOG_ENABLED": "true",
             **({"LITELLM_DISABLE_LAZY_ROUTES": "true"} if mode == "gateway" else {}),
-            "PYTHONPATH": os.pathsep.join((str(ROOT), str(ROOT / "litellm/enterprise"), str(ROOT / "litellm/runtime"))),
+            "PYTHONPATH": os.pathsep.join((str(ROOT), str(ROOT / "litellm/runtime"))),
             **({"DATABASE_URL_READ_REPLICA": database_url} if replica else {}),
         }
         schema: Final = subprocess.run(

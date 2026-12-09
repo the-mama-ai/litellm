@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import UUID, uuid4
 
 import pytest
-import yaml
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import JsonValue, ValidationError
@@ -105,7 +104,6 @@ from litellm.proxy.management_endpoints.key_management_endpoints import (
     prepare_key_update_data,
     prepare_metadata_fields,
     raise_on_invalid_key_expiry_alert_days,
-    raise_on_invalid_key_logging_config,
     raise_on_invalid_key_metadata,
     raise_on_logging_credential_change,
     reset_key_spend_fn,
@@ -503,7 +501,6 @@ async def test_key_token_handling(monkeypatch):
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         generate_key_fn,
     )
-    from litellm.proxy.proxy_server import prisma_client
 
     # Use monkeypatch to set the prisma_client
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", mock_prisma_client)
@@ -630,12 +627,10 @@ async def test_key_expiration_exact_duration_hours(monkeypatch):
 
     from datetime import datetime, timedelta, timezone
 
-    import pytest
 
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         generate_key_helper_fn,
     )
-    from litellm.proxy.proxy_server import prisma_client
 
     # Use monkeypatch to set the prisma_client
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", mock_prisma_client)
@@ -1472,7 +1467,6 @@ async def test_key_info_returns_object_permission(monkeypatch):
     """
     from unittest.mock import AsyncMock, MagicMock
 
-    import pytest
 
     from litellm.proxy._types import LiteLLM_VerificationToken
     from litellm.proxy.management_endpoints.key_management_endpoints import info_key_fn
@@ -5241,10 +5235,6 @@ async def test_generate_key_foreign_org_with_mismatched_team_still_enforces_memb
             new_callable=AsyncMock,
         ),
         patch(
-            "litellm_enterprise.proxy.management_endpoints.key_management_endpoints.apply_enterprise_key_management_params",
-            side_effect=lambda data, team_table: data,
-        ),
-        patch(
             "litellm.proxy.management_endpoints.key_management_endpoints._validate_caller_can_assign_key_org",
             mock_validate_org,
         ),
@@ -6391,7 +6381,6 @@ async def test_delete_key_fn_persists_deleted_keys(monkeypatch):
     from litellm.proxy._types import KeyRequest
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         delete_key_fn,
-        delete_verification_tokens,
     )
 
     mock_prisma_client = AsyncMock()
@@ -8622,9 +8611,6 @@ async def test_process_single_key_update():
 
     Tests successful key update with all validations passing.
     """
-    from litellm.types.proxy.management_endpoints.key_management_endpoints import (
-        BulkUpdateKeyRequestItem,
-    )
 
     # Setup mocks
     mock_prisma_client = AsyncMock()
@@ -8738,12 +8724,6 @@ async def test_bulk_update_keys_success(monkeypatch):
     """
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         bulk_update_keys,
-    )
-    from litellm.proxy.proxy_server import (
-        llm_router,
-        prisma_client,
-        proxy_logging_obj,
-        user_api_key_cache,
     )
     from litellm.types.proxy.management_endpoints.key_management_endpoints import (
         BulkUpdateKeyRequest,
@@ -11643,9 +11623,8 @@ async def test_generate_key_with_agent_id():
 @pytest.mark.asyncio
 async def test_generate_key_helper_fn_agent_id():
     """Test that generate_key_helper_fn passes agent_id into the insert_data call."""
-    from unittest.mock import AsyncMock, MagicMock, call, patch
+    from unittest.mock import AsyncMock, MagicMock, patch
 
-    import litellm.proxy.management_endpoints.key_management_endpoints as km
 
     mock_prisma_client = AsyncMock()
     mock_insert = AsyncMock(
@@ -18477,7 +18456,6 @@ async def test_build_model_max_budget_usage_no_cache_returns_empty():
 
 @pytest.mark.asyncio
 async def test_build_model_max_budget_usage_reads_current_cache_window():
-    from unittest.mock import AsyncMock
 
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         _build_model_max_budget_usage,
@@ -18517,7 +18495,6 @@ async def test_build_model_max_budget_usage_no_duration_in_budget_returns_empty(
 
 @pytest.mark.asyncio
 async def test_build_model_max_budget_usage_skips_model_without_duration():
-    from unittest.mock import AsyncMock
 
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         _build_model_max_budget_usage,
@@ -18561,7 +18538,6 @@ async def test_build_model_max_budget_usage_unparseable_duration_skipped():
 
 @pytest.mark.asyncio
 async def test_build_model_max_budget_usage_invalid_budget_config_skipped():
-    from unittest.mock import AsyncMock
 
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         _build_model_max_budget_usage,
@@ -18588,7 +18564,6 @@ async def test_build_model_max_budget_usage_reads_only_the_configured_model_key(
     The counter is written under the name the operator configured, so probing a
     provider-stripped variant would read a key nothing writes.
     """
-    from unittest.mock import AsyncMock
 
     from litellm.proxy.management_endpoints.key_management_endpoints import (
         _build_model_max_budget_usage,

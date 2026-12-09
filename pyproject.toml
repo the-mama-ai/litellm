@@ -99,7 +99,6 @@ proxy = [
     "httpx2>=2.10.0,<3",
     "pydantic>=2.12.0,<3",
     "litellm-proxy-extras==0.4.125",
-    "litellm-enterprise==0.1.94",
     "RestrictedPython>=8.5,<9.0",
     "rich>=13.9.4,<14.0",
     "InquirerPy>=0.3.4,<1.0",
@@ -379,8 +378,6 @@ exclude = [
     "litellm/runtime",
     "litellm/runtime/**",
     "litellm/schema.prisma",
-    "litellm/enterprise",
-    "litellm/enterprise/**",
     "litellm/proxy-extras",
     "litellm/proxy-extras/**",
     "litellm/packaging",
@@ -396,8 +393,6 @@ exclude = [
     "litellm/vscode-extension/**",
     "litellm/proxy/discovery_endpoints/skill_scanner_adapter",
     "litellm/proxy/discovery_endpoints/skill_scanner_adapter/**",
-    "litellm/proxy/enterprise",
-    "litellm/proxy/enterprise/**",
     "litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/guardrail_benchmarks",
     "litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/guardrail_benchmarks/**",
     "**/__pycache__",
@@ -448,10 +443,9 @@ brotli = "2026-10-22T14:01:00Z"
 [tool.uv.sources]
 litellm-proxy = { workspace = true }
 litellm-proxy-extras = { workspace = true }
-litellm-enterprise = { workspace = true }
 
 [tool.uv.workspace]
-members = ["litellm/enterprise", "litellm/proxy-extras", "litellm/packaging/litellm-proxy"]
+members = ["litellm/proxy-extras", "litellm/packaging/litellm-proxy"]
 
 [tool.commitizen]
 version = "1.114.0"
@@ -461,7 +455,7 @@ version_files = [
 ]
 
 [tool.pytest.ini_options]
-norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "**/litellm/ui", "**/litellm/vscode-extension", "**/litellm/enterprise", "**/litellm/proxy-extras", "**/litellm/packaging", "**/litellm/rust", "**/litellm/scripts", "**/litellm/runtime"]
+norecursedirs = ["*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "**/litellm/ui", "**/litellm/vscode-extension", "**/litellm/proxy-extras", "**/litellm/packaging", "**/litellm/rust", "**/litellm/scripts", "**/litellm/runtime"]
 pythonpath = ["litellm/scripts", "litellm/runtime"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
@@ -563,9 +557,8 @@ lint.external = [
 ]
 line-length = 120
 
-extend-exclude = ["litellm/scripts", "litellm/runtime", "litellm/deploy", "litellm/ui", "litellm/vscode-extension", "litellm/enterprise", "litellm/proxy-extras", "litellm/packaging", "litellm/rust", "litellm/proxy/discovery_endpoints/skill_scanner_adapter"]
+extend-exclude = ["litellm/scripts", "litellm/runtime", "litellm/deploy", "litellm/ui", "litellm/vscode-extension", "litellm/proxy-extras", "litellm/packaging", "litellm/rust", "litellm/proxy/discovery_endpoints/skill_scanner_adapter"]
 
-format.exclude = ["**/enterprise/**"]
 
 # Was the top-level `exclude`. Scoped to lint so `ruff format` still formats these paths
 # (Black did) while `ruff check` keeps skipping them.
@@ -624,7 +617,7 @@ banned-module-level-imports = ["prisma"]
 extraPaths = ["litellm/runtime"]
 include = ["litellm"]
 ignore = []
-exclude = ["**/node_modules", "**/__pycache__", "tests/e2e/claude_code", "tests/e2e_harness/claude_code", "tests/e2e/ui", "litellm/types/utils.py", "litellm/proxy/_types.py", "litellm/scripts", "litellm/runtime", "litellm/deploy", "litellm/ui", "litellm/vscode-extension", "litellm/enterprise", "litellm/proxy-extras", "litellm/packaging", "litellm/rust", "litellm/proxy/discovery_endpoints/skill_scanner_adapter"]
+exclude = ["**/node_modules", "**/__pycache__", "tests/e2e/claude_code", "tests/e2e_harness/claude_code", "tests/e2e/ui", "litellm/types/utils.py", "litellm/proxy/_types.py", "litellm/scripts", "litellm/runtime", "litellm/deploy", "litellm/ui", "litellm/vscode-extension", "litellm/proxy-extras", "litellm/packaging", "litellm/rust", "litellm/proxy/discovery_endpoints/skill_scanner_adapter"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 enableTypeIgnoreComments = false

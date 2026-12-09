@@ -443,8 +443,6 @@ def test_every_pre_call_customlogger_is_deliberately_classified():
     judges_content = {
         "_OPTIONAL_PromptInjectionDetection",
         "_PROXY_AzureContentSafety",
-        "ENTERPRISE_BannedKeywords",
-        "ENTERPRISE_BlockedUserList",
     }
     counts_or_shapes_the_request = {
         "_PROXY_MaxIterationsHandler",
@@ -455,16 +453,12 @@ def test_every_pre_call_customlogger_is_deliberately_classified():
         "ResponsesIDSecurity",
         "MessageThreadOwnership",
         "SkillsInjectionHook",
-        "_PROXY_LiteLLMManagedFiles",
-        "_PROXY_LiteLLMManagedVectorStores",
     }
 
     from litellm.proxy.hooks import PROXY_HOOKS
 
     registered = dict(PROXY_HOOKS)
     for name, cls in (
-        ("banned_keywords", _load("litellm.enterprise.enterprise_hooks.banned_keywords", "ENTERPRISE_BannedKeywords")),
-        ("blocked_user_check", _load("litellm.enterprise.enterprise_hooks.blocked_user_list", "ENTERPRISE_BlockedUserList")),
         ("detect_prompt_injection", _load("litellm.proxy.hooks.prompt_injection_detection", "OPTIONAL_PromptInjectionDetection")),
         ("azure_content_safety", _load("litellm.proxy.hooks.azure_content_safety", "PROXY_AzureContentSafety")),
     ):

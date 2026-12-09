@@ -33,12 +33,8 @@ def _excluded_from_context(path: str) -> bool:
     return bool(matching) and not matching[-1].startswith("!")
 
 
-@pytest.mark.parametrize(
-    "path",
-    ["litellm/deploy/docker/build_admin_ui.sh", "litellm/deploy/docker/docker-entrypoint.sh"],
-)
-def test_default_build_context_keeps_the_scripts_the_image_runs(path: str):
-    assert not _excluded_from_context(path)
+def test_default_build_context_keeps_the_entrypoint_the_image_runs():
+    assert not _excluded_from_context("litellm/deploy/docker/docker-entrypoint.sh")
 
 
 @pytest.mark.parametrize(

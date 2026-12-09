@@ -3,7 +3,6 @@ import os
 from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
-from itertools import chain
 from typing import Final
 from uuid import uuid4
 
@@ -11,7 +10,6 @@ import httpx
 import pytest
 from integration._support.client import JSON_OBJECT, Gateway, Scenario, eventually, object_value, string_value
 from integration._support.database import read_rows, write_rows
-from integration._support.prisma_clients import connected_proxy_prisma
 from integration._support.upstream import ScenarioHandle, delete_scenario, register_scenario
 from integration.cost_calculation.cost_tracking_case import JsonResponse, RoutedResponse, TextResponse
 from pydantic import JsonValue, TypeAdapter
@@ -313,100 +311,3 @@ def _insert_scan_rows(owner: str, group: str, size: int, created_at: datetime) -
         (prefix, prefix, prefix, owner, created_at.isoformat(), str(size)),
     )
     return tuple(f"{prefix}{index:08}" for index in range(size))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("count", [2 * MAX_OBJECTS_PER_POLL_CYCLE, 2 * MAX_OBJECTS_PER_POLL_CYCLE + 1, 1000])
-async def test_arrivals_progress_while_retry_scan_advances_and_wraps(count: int) -> None:
-    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-    from litellm.proxy.utils import ProxyLogging
-    from litellm.router import Router
-    from litellm_enterprise.proxy.common_utils.check_batch_cost import CheckBatchCost
-
-    owner: Final = f"batch-scan-{uuid4().hex}"
-
-    try:
-        old_ids: Final = _insert_scan_rows(owner, "old", count, datetime(2000, 1, 1, tzinfo=timezone.utc))
-        async with connected_proxy_prisma() as prisma:
-            logging: Final = ProxyLogging(UserApiKeyCache())
-            router: Final = Router()
-            poller: Final = CheckBatchCost(logging, prisma, router)
-            where: Final = {"created_by": owner, "batch_processed": False}
-            first: Final = await poller._find_jobs(where)
-            assert tuple(row.id for row in first) == old_ids[:MAX_OBJECTS_PER_POLL_CYCLE]
-
-            recent_ids: Final = _insert_scan_rows(
-                owner, "recent", MAX_OBJECTS_PER_POLL_CYCLE + 1, datetime.now(timezone.utc)
-            )
-
-            async def poll_with_arrival(turn: int) -> tuple[str, ...]:
-                if turn % 4 == 0:
-                    _insert_scan_rows(owner, f"arrival-{turn}", 1, datetime.now(timezone.utc))
-                page: Final = await poller._find_jobs(where)
-                assert len(page) <= MAX_OBJECTS_PER_POLL_CYCLE
-                write_rows(
-                    'UPDATE "LiteLLM_ManagedObjectTable" SET batch_processed = true '
-                    "WHERE created_by = %s AND id = ANY(%s) AND id LIKE %s",
-                    (owner, [row.id for row in page], f"{owner}-arrival-%"),
-                )
-                return tuple(row.id for row in page)
-
-            pages: Final = tuple(
-                [await poll_with_arrival(turn) for turn in range(4 * (count // MAX_OBJECTS_PER_POLL_CYCLE + 2))]
-            )
-            selected: Final = tuple(chain.from_iterable(pages))
-            assert all(selected.count(identity) >= 2 for identity in recent_ids)
-            selected_old: Final = tuple(identity for identity in selected if identity in old_ids)
-            assert selected_old[: count - MAX_OBJECTS_PER_POLL_CYCLE] == old_ids[MAX_OBJECTS_PER_POLL_CYCLE:]
-            assert set(old_ids).issubset(selected_old)
-
-            latest_ids: Final = _insert_scan_rows(owner, "latest", 1, datetime.now(timezone.utc))
-            followups: Final = tuple([await poller._find_jobs(where) for _ in range(12)])
-            assert any(latest_ids[0] in tuple(row.id for row in page) for page in followups)
-
-            restarted: Final = CheckBatchCost(logging, prisma, router)
-            restart_ids: Final = tuple(row.id for row in await restarted._find_jobs(where))
-            restart_old: Final = tuple(identity for identity in restart_ids if identity in old_ids)
-            assert len(restart_ids) == MAX_OBJECTS_PER_POLL_CYCLE
-            assert restart_old == old_ids[: MAX_OBJECTS_PER_POLL_CYCLE - MAX_OBJECTS_PER_POLL_CYCLE // 2]
-    finally:
-        write_rows('DELETE FROM "LiteLLM_ManagedObjectTable" WHERE created_by = %s', (owner,))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("steady_arrivals", [False, True])
-@pytest.mark.parametrize("backlog", [0, 1000])
-async def test_recent_batches_are_revisited_without_scanning_old_backlog(steady_arrivals: bool, backlog: int) -> None:
-    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-    from litellm.proxy.utils import ProxyLogging
-    from litellm.router import Router
-    from litellm_enterprise.proxy.common_utils.check_batch_cost import CheckBatchCost
-
-    owner: Final = f"batch-repeat-{uuid4().hex}"
-    try:
-        _insert_scan_rows(owner, "old", backlog, datetime(2000, 1, 1, tzinfo=timezone.utc))
-        async with connected_proxy_prisma() as prisma:
-            poller: Final = CheckBatchCost(ProxyLogging(UserApiKeyCache()), prisma, Router())
-            where: Final = {"created_by": owner, "batch_processed": False}
-            await poller._find_jobs(where)
-            target: Final = _insert_scan_rows(owner, "target", 1, datetime.now(timezone.utc))[0]
-            assert target in tuple(row.id for row in await poller._find_jobs(where))
-            for cycle in range(3):
-                if steady_arrivals:
-                    _insert_scan_rows(owner, f"arrival-{cycle}", 1, datetime.now(timezone.utc))
-                pages: Final = tuple([await poller._find_jobs(where) for _ in range(4)])
-                assert any(target in tuple(row.id for row in page) for page in pages)
-                assert all(len(page) <= MAX_OBJECTS_PER_POLL_CYCLE for page in pages)
-            write_rows(
-                'UPDATE "LiteLLM_ManagedObjectTable" SET batch_processed = true WHERE created_by = %s AND id != %s',
-                (owner, target),
-            )
-            write_rows(
-                'UPDATE "LiteLLM_ManagedObjectTable" SET created_at = %s WHERE id = %s',
-                (datetime(2000, 1, 1, tzinfo=timezone.utc), target),
-            )
-            recovery: Final = tuple([await poller._find_jobs(where) for _ in range(4)])
-            assert any(target in tuple(row.id for row in page) for page in recovery)
-
-    finally:
-        write_rows('DELETE FROM "LiteLLM_ManagedObjectTable" WHERE created_by = %s', (owner,))

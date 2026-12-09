@@ -6,13 +6,12 @@ batch under a per-minute RPM/TPM budget. Scopes that configure `tpd_limit`
 are charged against a 24h token window instead of their minute counters.
 """
 
-import base64
 import json
 import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
 from typing import Final, Literal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -721,172 +720,6 @@ async def test_model_routed_batch_is_charged_to_the_project_cap_of_the_model_it_
     assert "project_model: project-1:routed-batch-model" in str(exc.value.detail)
 
 
-async def _install_managed_file_hook(
-    openai_files: respx.MockRouter,
-    monkeypatch: pytest.MonkeyPatch,
-    rows: Sequence[_BatchLine],
-    file_id: str = _MANAGED_FILE_ID,
-    model_name: str = _BATCH_MODEL,
-) -> tuple[respx.Route, respx.Route]:
-    from litellm_enterprise.proxy.hooks.managed_files import _PROXY_LiteLLMManagedFiles
-
-    from litellm import Router
-    from litellm.models.managed_files import LiteLLM_ManagedFileTable
-    from litellm.proxy import proxy_server
-    from litellm.proxy.openai_files_endpoints.common_utils import is_base64_encoded_unified_file_id
-    from litellm.proxy.utils import ProxyLogging
-
-    assert is_base64_encoded_unified_file_id(file_id)
-    provider_route: Final = _serve_file(openai_files, "file-provider-1", rows)
-    unrouted_managed_read: Final = _serve_file(openai_files, file_id, rows)
-    row: Final = LiteLLM_ManagedFileTable(
-        unified_file_id=file_id,
-        model_mappings={"deployment-1": "file-provider-1"},
-        flat_model_file_ids=["file-provider-1"],
-        created_by="test-user-regression",
-        team_id="team-owner",
-    )
-    file_cache: Final = InternalUsageCache(dual_cache=DualCache())
-    await file_cache.async_set_cache(key=file_id, value=row.model_dump(), litellm_parent_otel_span=None)
-    prisma_client: Final = MagicMock()
-    prisma_client.db.litellm_managedfiletable.find_first = AsyncMock(return_value=row)
-    proxy_logging: Final = ProxyLogging(user_api_key_cache=DualCache())
-    proxy_logging.proxy_hook_mapping["managed_files"] = _PROXY_LiteLLMManagedFiles(
-        internal_usage_cache=file_cache, prisma_client=prisma_client
-    )
-    router: Final = Router(
-        model_list=[
-            {
-                "model_name": model_name,
-                "litellm_params": {"model": f"openai/{_BATCH_MODEL}", "api_key": "sk-test"},
-                "model_info": {"id": "deployment-1"},
-            },
-            {
-                "model_name": _MANAGED_DEPLOYMENT_ALIAS,
-                "litellm_params": {"model": f"openai/{_BATCH_MODEL}", "api_key": "sk-test"},
-                "model_info": {"id": "deployment-1-alias"},
-            },
-        ]
-    )
-    monkeypatch.setattr(proxy_server, "proxy_logging_obj", proxy_logging)
-    monkeypatch.setattr(proxy_server, "llm_router", router)
-    return provider_route, unrouted_managed_read
-
-
-@pytest.mark.asyncio
-async def test_a_managed_batch_file_charges_only_the_project_cap_of_the_model_it_routes_to(
-    openai_files: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-):
-    from litellm.proxy.hooks.parallel_request_limiter_v3 import get_request_stash
-
-    priority_group: Final = f"{_BATCH_MODEL}-priority"
-    managed_file_id: Final = base64.urlsafe_b64encode(
-        f"litellm_proxy:application/octet-stream;unified_id,priority-batch;target_model_names,{priority_group}".encode()
-    ).decode()
-    await _install_managed_file_hook(
-        openai_files, monkeypatch, _batch_rows(("Hello",) * 3), file_id=managed_file_id, model_name=priority_group
-    )
-    _, _, batch_limiter = _make_limiters()
-    data: Final = {"input_file_id": managed_file_id}
-
-    result: Final = await batch_limiter.async_pre_call_hook(
-        user_api_key_dict=UserAPIKeyAuth(
-            api_key="test-key-regression",
-            user_id="test-user-regression",
-            team_id="team-owner",
-            project_id="priority-project",
-            project_metadata={"model_batch_enqueued_token_limit": {priority_group: 1000000, _BATCH_MODEL: 1}},
-        ),
-        cache=DualCache(),
-        data=data,
-        call_type="acreate_batch",
-    )
-
-    assert result is data
-    stash: Final = get_request_stash()
-    assert stash is not None and stash.batch_enqueued_reservation is not None
-    assert [scope.value for scope in stash.batch_enqueued_reservation.scopes] == [f"priority-project:{priority_group}"]
-
-
-@pytest.mark.asyncio
-async def test_a_project_cap_on_the_routed_model_lifts_per_minute_limits_off_a_managed_batch_file(
-    openai_files: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-):
-    priority_group: Final = f"{_BATCH_MODEL}-priority"
-    managed_file_id: Final = base64.urlsafe_b64encode(
-        f"litellm_proxy:application/octet-stream;unified_id,priority-minute;target_model_names,{priority_group}".encode()
-    ).decode()
-    await _install_managed_file_hook(
-        openai_files, monkeypatch, _batch_rows(("Hello",) * 3), file_id=managed_file_id, model_name=priority_group
-    )
-    _, _, batch_limiter = _make_limiters()
-    data: Final = {"input_file_id": managed_file_id}
-
-    result: Final = await batch_limiter.async_pre_call_hook(
-        user_api_key_dict=UserAPIKeyAuth(
-            api_key="test-key-regression",
-            user_id="test-user-regression",
-            team_id="team-owner",
-            tpm_limit=1,
-            project_id="priority-project",
-            project_metadata={"model_batch_enqueued_token_limit": {priority_group: 1000000}},
-        ),
-        cache=DualCache(),
-        data=data,
-        call_type="acreate_batch",
-    )
-
-    assert result is data
-
-
-@pytest.mark.asyncio
-async def test_managed_file_is_read_through_the_managed_files_hook_with_user_context(
-    openai_files: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-):
-    rows: Final = _batch_rows(("Test message for regression",))
-    provider_route, unrouted_managed_read = await _install_managed_file_hook(openai_files, monkeypatch, rows)
-    standard_route: Final = _serve_file(openai_files, "file-abc123", rows)
-    _, _, batch_limiter = _make_limiters()
-    user_api_key_dict: Final = UserAPIKeyAuth(
-        api_key="test-key-regression", user_id="test-user-regression", tpm_limit=1000, rpm_limit=10
-    )
-
-    managed_usage: Final = await batch_limiter.count_input_file_usage(
-        file_id=_MANAGED_FILE_ID, custom_llm_provider="openai", user_api_key_dict=user_api_key_dict
-    )
-    standard_usage: Final = await batch_limiter.count_input_file_usage(
-        file_id="file-abc123", custom_llm_provider="openai", user_api_key_dict=user_api_key_dict
-    )
-
-    assert provider_route.call_count == 1
-    assert standard_route.call_count == 1
-    assert not unrouted_managed_read.called
-    assert managed_usage.request_count == standard_usage.request_count == 1
-    assert managed_usage.total_tokens == standard_usage.total_tokens == _token_counter_total(rows)
-
-
-@pytest.mark.asyncio
-async def test_managed_file_of_another_tenant_is_denied_before_it_is_read(
-    openai_files: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-):
-    rows: Final = _batch_rows(("Test message for regression",))
-    provider_route, unrouted_managed_read = await _install_managed_file_hook(openai_files, monkeypatch, rows)
-    _, _, batch_limiter = _make_limiters()
-    outsider: Final = UserAPIKeyAuth(api_key="test-key-outsider", user_id="outsider", team_id="team-other", tpm_limit=1)
-
-    with pytest.raises(HTTPException) as denied:
-        await batch_limiter.async_pre_call_hook(
-            user_api_key_dict=outsider,
-            cache=DualCache(),
-            data=dict(_create_batch_data(_MANAGED_FILE_ID)),
-            call_type="acreate_batch",
-        )
-
-    assert denied.value.status_code == 403
-    assert not provider_route.called
-    assert not unrouted_managed_read.called
-
-
 _BATCH_ALIAS: Final = "nano-batch-alias"
 _DEPLOYMENT_MODEL: Final = "nano-deployment-model"
 
@@ -1494,24 +1327,6 @@ async def test_key_without_the_alias_cannot_batch_rows_naming_its_deployment_mod
         )
 
     assert denied.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_managed_file_usage_stays_keyed_by_the_row_model(
-    openai_files: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-):
-    rows: Final = _batch_rows(("Test message for regression",))
-    await _install_managed_file_hook(openai_files, monkeypatch, rows)
-    _, _, batch_limiter = _make_limiters()
-
-    usage: Final = await batch_limiter.count_input_file_usage(
-        file_id=_MANAGED_FILE_ID,
-        custom_llm_provider="openai",
-        user_api_key_dict=UserAPIKeyAuth(api_key="test-key", user_id="test-user-regression", team_id="team-owner"),
-        data={"input_file_id": _MANAGED_FILE_ID, "model": _MANAGED_DEPLOYMENT_ALIAS},
-    )
-
-    assert set(usage.per_model_usage) == {(_BATCH_MODEL,)}
 
 
 @pytest.mark.asyncio

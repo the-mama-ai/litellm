@@ -154,4 +154,4 @@ docker run --rm --network none --entrypoint prisma docker.litellm.ai/berriai/lit
 
 -   **`required variable LITELLM_MASTER_KEY is missing a value`**: Compose did not find a `.env` file with `LITELLM_MASTER_KEY` in the directory you ran it from. Generate one as shown above.
 -   **`password authentication failed for user "llmproxy"`**: the `litellm_postgres_data` volume was initialised by an older compose file with different credentials. `docker compose down -v` drops it and the next `up` recreates the database.
--   **`build_admin_ui.sh: not found`**: the build context is wrong. From a checkout, run `docker compose` in `litellm/deploy/compose`.
+-   **`docker-entrypoint.sh: not found`**: the build context is wrong. From a checkout, run `docker compose` in `litellm/deploy/compose`.

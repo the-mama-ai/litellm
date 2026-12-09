@@ -1,6 +1,5 @@
 import asyncio
 import json
-import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -9,7 +8,6 @@ from typing import Final
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from litellm_enterprise.enterprise_callbacks.send_emails.base_email import BaseEmailLogger
 
 from litellm.caching.dual_cache import DualCache
 from litellm.caching.redis_cache import RedisCache
@@ -387,28 +385,6 @@ async def test_send_failure_releases_claim_and_does_not_stop_other_keys() -> Non
     assert email.send_key_expiring_email.await_count == 3
 
 
-class _EmailTransport(BaseEmailLogger):
-    def __init__(self) -> None:
-        super().__init__()
-        self.bodies: tuple[str, ...] = ()
-
-    async def send_email(self, from_email: str, to_email: list[str], subject: str, html_body: str) -> None:
-        self.bodies = (*self.bodies, html_body)
-
-
-@pytest.mark.asyncio
-async def test_job_email_uses_abbreviated_name_and_never_includes_token() -> None:
-    key: Final = _key(token="secret-token-hash", key_alias=None, key_name="sk-raw-secret")
-    email: Final = _EmailTransport()
-    manager: Final = KeyExpiryAlertManager(_database((key,)), DualCache(), email, lambda: NOW)
-    await manager.process_alerts()
-    assert len(email.bodies) == 1
-    assert "sk-...cret" in email.bodies[0]
-    assert "2026-01-07 12:00:00 UTC" in email.bodies[0]
-    assert str(key["token"]) not in email.bodies[0]
-    assert "sk-raw-secret" not in email.bodies[0]
-
-
 @pytest.mark.asyncio
 async def test_bad_metadata_does_not_block_another_key() -> None:
     email: Final = MagicMock(send_key_expiring_email=AsyncMock())
@@ -417,91 +393,3 @@ async def test_bad_metadata_does_not_block_another_key() -> None:
     )
     await manager.process_alerts()
     assert email.send_key_expiring_email.await_count == 1
-
-
-def _email_enabled_proxy(monkeypatch: pytest.MonkeyPatch, settings: dict[str, object]) -> None:
-    from litellm.proxy import proxy_server
-
-    monkeypatch.setattr(proxy_server, "premium_user", True)
-    monkeypatch.setattr(proxy_server, "prisma_client", _database(()))
-    monkeypatch.setattr(proxy_server, "general_settings", {"alerting": ["email"], **settings})
-    monkeypatch.setattr(proxy_server.proxy_logging_obj, "email_logging_instance", _EmailTransport())
-
-
-@pytest.mark.asyncio
-async def test_startup_built_job_waits_for_the_proxy_pod_lock_then_scans_with_the_global_default(
-    monkeypatch: pytest.MonkeyPatch, router_redis: tuple[RedisCache, object]
-) -> None:
-    from litellm.constants import LITELLM_KEY_EXPIRY_ALERT_CHECK_INTERVAL_SECONDS
-    from litellm.proxy import proxy_server
-    from litellm.proxy.proxy_server import ProxyStartupEvent
-
-    redis, _ = router_redis
-    _email_enabled_proxy(monkeypatch, {"key_expiry_alert_days": 7})
-    db: Final = _database(())
-    monkeypatch.setattr(proxy_server, "prisma_client", db)
-    monkeypatch.setattr(
-        proxy_server.proxy_logging_obj.db_spend_update_writer, "pod_lock_manager", PodLockManager(redis_cache=redis)
-    )
-    manager: Final = ProxyStartupEvent._build_key_expiry_alert_manager()
-    assert manager is not None
-    manager.clock = lambda: NOW
-    other_pod: Final = PodLockManager(redis_cache=redis)
-    window_job: Final = _window_job(NOW)
-    assert await other_pod.acquire_lock(cronjob_id=window_job)
-    await manager.process_alerts()
-    db.db.query_raw.assert_not_awaited()
-    await other_pod.release_lock(cronjob_id=window_job)
-    await manager.process_alerts()
-    _, start, _, default_end = db.db.query_raw.call_args.args
-    assert default_end - start == timedelta(days=7)
-    assert LITELLM_KEY_EXPIRY_ALERT_CHECK_INTERVAL_SECONDS == 12 * 60 * 60
-
-
-@pytest.mark.parametrize("value", [0, [7], "7"])
-@pytest.mark.asyncio
-async def test_invalid_global_default_is_logged_and_ignored_each_run(
-    monkeypatch: pytest.MonkeyPatch, value: object, caplog: pytest.LogCaptureFixture
-) -> None:
-    from litellm.proxy import proxy_server
-    from litellm.proxy.proxy_server import ProxyStartupEvent
-
-    _email_enabled_proxy(monkeypatch, {"key_expiry_alert_days": value})
-    db: Final = _database(())
-    monkeypatch.setattr(proxy_server, "prisma_client", db)
-    monkeypatch.setattr(proxy_server.proxy_logging_obj.db_spend_update_writer, "pod_lock_manager", None)
-    manager: Final = ProxyStartupEvent._build_key_expiry_alert_manager()
-    assert manager is not None
-    manager.clock = lambda: NOW
-    with caplog.at_level("ERROR"):
-        await manager.process_alerts()
-    _, start, _, default_end = db.db.query_raw.call_args.args
-    assert default_end == start
-    assert "general_settings.key_expiry_alert_days must be an integer between 1 and 365" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_a_general_settings_edit_applies_without_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
-    from litellm.proxy import proxy_server
-    from litellm.proxy.proxy_server import ProxyStartupEvent
-
-    _email_enabled_proxy(monkeypatch, {"key_expiry_alert_days": 7})
-    db: Final = _database(())
-    monkeypatch.setattr(proxy_server, "prisma_client", db)
-    monkeypatch.setattr(proxy_server.proxy_logging_obj.db_spend_update_writer, "pod_lock_manager", None)
-    manager: Final = ProxyStartupEvent._build_key_expiry_alert_manager()
-    assert manager is not None
-    manager.clock = lambda: NOW
-    await manager.process_alerts()
-    monkeypatch.setattr(proxy_server, "general_settings", {"alerting": ["email"], "key_expiry_alert_days": 3})
-    await manager.process_alerts()
-    windows: Final = tuple(call.args[3] - call.args[1] for call in db.db.query_raw.await_args_list)
-    assert windows == (timedelta(days=7), timedelta(days=3))
-
-
-def test_startup_expiry_setup_failure_returns_none_instead_of_raising(monkeypatch: pytest.MonkeyPatch) -> None:
-    from litellm.proxy.proxy_server import ProxyStartupEvent
-
-    _email_enabled_proxy(monkeypatch, {})
-    monkeypatch.setitem(sys.modules, "litellm_enterprise.enterprise_callbacks.send_emails.base_email", None)
-    assert ProxyStartupEvent._build_key_expiry_alert_manager() is None

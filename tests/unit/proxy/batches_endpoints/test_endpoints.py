@@ -44,7 +44,6 @@ import httpx
 import openai
 import pytest
 import respx
-from litellm_enterprise.proxy.hooks.managed_files import PROXY_LiteLLMManagedFiles
 
 import litellm
 import litellm.proxy.batches_endpoints.endpoints as endpoints
@@ -1373,14 +1372,6 @@ async def test_create__pre_call_ownership_denial_stops_every_dispatch_branch(har
     harness.litellm_acreate.assert_not_called()
 
 
-def install_managed_files_hook(harness: Harness) -> AsyncMock:
-    prisma_client = AsyncMock()
-    managed_files = PROXY_LiteLLMManagedFiles(MagicMock(async_set_cache=AsyncMock()), prisma_client=prisma_client)
-    harness.logging.post_call_success_hook = AsyncMock(side_effect=managed_files.async_post_call_success_hook)
-    harness.router.model_list = []
-    return prisma_client
-
-
 TEAM_A_KEY = UserAPIKeyAuth(api_key="sk-team-a", user_id="user_a", team_id="team_a")
 
 
@@ -1392,46 +1383,6 @@ def assert_ownership_registered_for_team_a(prisma_client: AsyncMock, batch_id: s
     assert created["created_by"] == "user_a"
     assert created["team_id"] == "team_a"
     prisma_client.db.litellm_managedobjecttable.update_many.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"input_file_id": AZURE_FILE_ID},
-        {"input_file_id": "file-plain", "model": "vertex-model"},
-        {"input_file_id": "file-plain"},
-    ],
-    ids=["model_encoded_file_id", "model_param", "provider_fallback"],
-)
-async def test_create__registers_ownership_for_creator(harness, openai_env_creds, body):
-    set_body(harness, {**body, "endpoint": "/v1/chat/completions", "completion_window": "24h"})
-    prisma_client = install_managed_files_hook(harness)
-
-    resp = await call_create(harness, user=TEAM_A_KEY)
-
-    assert_ownership_registered_for_team_a(prisma_client, resp.id)
-
-
-@pytest.mark.asyncio
-async def test_create__unified_file_id_registers_ownership_for_creator(harness):
-    unified_input_file_id = base64.urlsafe_b64encode(
-        b"litellm_proxy:application/octet-stream;unified_id,input-uuid;target_model_names,gpt-4o-mini"
-    ).decode()
-    set_body(
-        harness,
-        {
-            "input_file_id": unified_input_file_id,
-            "endpoint": "/v1/chat/completions",
-            "completion_window": "24h",
-        },
-    )
-    prisma_client = install_managed_files_hook(harness)
-
-    resp = await call_create(harness, user=TEAM_A_KEY)
-
-    assert harness.router_acreate.call_count == 1
-    assert_ownership_registered_for_team_a(prisma_client, resp.id)
 
 
 @pytest.mark.asyncio

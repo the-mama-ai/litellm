@@ -60,5 +60,4 @@ litellm/rust_bridge/_rust*.so
 litellm/deploy/**
 !litellm/deploy/docker/
 litellm/deploy/docker/**
-!litellm/deploy/docker/build_admin_ui.sh
 !litellm/deploy/docker/docker-entrypoint.sh
