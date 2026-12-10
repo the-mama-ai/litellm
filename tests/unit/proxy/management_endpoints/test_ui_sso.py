@@ -63,12 +63,9 @@ from tests.unit.proxy.rust_auth_stores import FakeUserStore, RustAuthStores
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("billable_users", "premium", "admitted"),
-    [(4, False, True), (5, False, False), (26, False, False), (26, True, True)],
-)
-async def test_sso_auto_creation_enforces_free_user_cap_through_new_user(
-    monkeypatch: pytest.MonkeyPatch, billable_users: int, premium: bool, admitted: bool
+@pytest.mark.parametrize(("billable_users", "premium"), [(4, False), (5, False), (26, False), (26, True)])
+async def test_sso_auto_creation_admits_new_users_regardless_of_user_count(
+    monkeypatch: pytest.MonkeyPatch, billable_users: int, premium: bool
 ) -> None:
     from litellm.proxy import proxy_server
     from litellm.proxy.utils import PrismaClient
@@ -81,15 +78,7 @@ async def test_sso_auto_creation_enforces_free_user_cap_through_new_user(
         create=AsyncMock(return_value=row),
         upsert=AsyncMock(return_value=row),
     )
-    transaction: Final = MagicMock()
-    transaction.__aenter__ = AsyncMock(
-        return_value=SimpleNamespace(litellm_usertable=table, execute_raw=AsyncMock(), query_raw=AsyncMock())
-    )
-    transaction.__aexit__ = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        "prisma.Prisma",
-        lambda **kwargs: SimpleNamespace(litellm_usertable=table, tx=MagicMock(return_value=transaction)),
-    )
+    monkeypatch.setattr("prisma.Prisma", lambda **kwargs: SimpleNamespace(litellm_usertable=table))
     database: Final = PrismaClient(
         database_url="postgresql://unused:unused@localhost/unused",
         proxy_logging_obj=proxy_server.proxy_logging_obj,
@@ -105,17 +94,9 @@ async def test_sso_auto_creation_enforces_free_user_cap_through_new_user(
         "max_budget": None,
         "budget_duration": None,
     }
-    if admitted:
-        response: Final = await insert_sso_user(CustomOpenID(id=row.user_id, team_ids=[]), values)
-        assert response.user_id == row.user_id
-        assert table.create.await_count + table.upsert.await_count == 1
-    else:
-        with pytest.raises(ProxyException) as error:
-            await insert_sso_user(CustomOpenID(id=row.user_id, team_ids=[]), values)
-        assert str(error.value.code) == "403"
-        assert "SSO for more than 5 users" in error.value.message
-        table.create.assert_not_awaited()
-        table.upsert.assert_not_awaited()
+    response: Final = await insert_sso_user(CustomOpenID(id=row.user_id, team_ids=[]), values)
+    assert response.user_id == row.user_id
+    assert table.create.await_count + table.upsert.await_count == 1
 
 
 def _sso_http_handler(route: Callable[[httpx.Request], httpx.Response] | None = None) -> AsyncHTTPHandler:

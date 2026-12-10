@@ -7604,11 +7604,6 @@ class PrismaClient:
                     new_user_row: Final = await UserRepository(self).upsert_user(
                         db_data, allow_existing=allow_existing_user
                     )
-                    if new_user_row is None:
-                        raise HTTPException(
-                            status_code=403,
-                            detail="SSO for more than 5 users requires a LiteLLM Enterprise license. Existing users can still sign in.",
-                        )
                 except UniqueViolationError as e:
                     _raise_user_unique_conflict(e, db_data["user_id"], allow_existing=allow_existing_user)
                 except Exception as e:

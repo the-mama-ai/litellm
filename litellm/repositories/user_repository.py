@@ -2,11 +2,8 @@
 User repository for database operations on LiteLLM_UserTable.
 """
 
-import asyncio
 import json
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, contextmanager
-from contextvars import ContextVar
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from itertools import chain
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
@@ -74,16 +71,6 @@ ORDER BY p.user_id
 """
 
 _PLACEHOLDER_ROWS_ADAPTER: Final = TypeAdapter(tuple[SCIMPlaceholder, ...])
-_FREE_SSO_CREATION: Final[ContextVar[tuple[str | None, object] | None]] = ContextVar("free_sso_creation", default=None)
-
-
-@contextmanager
-def free_sso_user_creation(user_id: str | None, *, enabled: bool = True) -> Generator[None]:
-    token: Final = _FREE_SSO_CREATION.set((user_id, asyncio.current_task()) if enabled else None)
-    try:
-        yield
-    finally:
-        _FREE_SSO_CREATION.reset(token)
 
 
 class NewUserDefaults(BaseModel):
@@ -126,21 +113,6 @@ class InsertedUser(NamedTuple):
 
     user: LiteLLM_UserTable | None
     created: bool
-
-
-class _UserDb(Protocol):
-    @property
-    def litellm_usertable(self) -> TableActions["prisma_models.LiteLLM_UserTable"]: ...
-
-
-class _UserTransaction(_UserDb, Protocol):
-    async def execute_raw(self, query: str) -> int: ...
-
-    async def query_raw(self, query: str, *args: object) -> object: ...
-
-
-class _PrismaClientView(Protocol):
-    def tx(self) -> AbstractAsyncContextManager[_UserTransaction]: ...
 
 
 class _UserTable(PrismaTableRepository["prisma_models.LiteLLM_UserTable"]):
@@ -361,32 +333,10 @@ class UserRepository(BaseRepository[LiteLLM_UserTable]):
 
     async def upsert_user(
         self, data: Mapping[str, object], *, allow_existing: bool = True
-    ) -> "prisma_models.LiteLLM_UserTable | None":
-        """Return the user row, or None when a new free SSO user would exceed capacity."""
-        scope: Final = _FREE_SSO_CREATION.get()
-        if (
-            scope is None
-            or (scope[0] is not None and scope[0] != data["user_id"])
-            or scope[1] is not asyncio.current_task()
-        ):
-            if not allow_existing:
-                return await self.table.create(data=dict(data))
-            return await self.table.upsert(
-                where={"user_id": data["user_id"]}, data={"create": dict(data), "update": {}}
-            )
-
-        client: Final = require_attributes(self._connected_client(), _PrismaClientView, "tx")
-        async with client.tx() as transaction:
-            await transaction.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            await transaction.query_raw("SELECT 1 AS locked FROM pg_advisory_xact_lock(468530001)")
-            existing: Final = await transaction.litellm_usertable.find_unique(where={"user_id": data["user_id"]})
-            if existing is not None:
-                return existing
-            if await _count_billable_users(transaction.litellm_usertable) >= 5:
-                return None
-            return await transaction.litellm_usertable.upsert(
-                where={"user_id": data["user_id"]}, data={"create": dict(data), "update": {}}
-            )
+    ) -> "prisma_models.LiteLLM_UserTable":
+        if not allow_existing:
+            return await self.table.create(data=dict(data))
+        return await self.table.upsert(where={"user_id": data["user_id"]}, data={"create": dict(data), "update": {}})
 
     async def create_user(
         self,

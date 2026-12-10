@@ -163,7 +163,7 @@ from litellm.repositories.chunked_in import find_many_in
 from litellm.repositories.prisma_protocols import TableActions
 from litellm.repositories.table_repositories import SSOConfigRepository
 from litellm.repositories.team_repository import TeamRepository
-from litellm.repositories.user_repository import UserRepository, free_sso_user_creation
+from litellm.repositories.user_repository import UserRepository
 from litellm.secret_managers.main import get_secret_bool, get_secret_str
 from litellm.types.llms.base import LiteLLMBaseModel
 from litellm.types.proxy.management_endpoints.ui_sso import *  # noqa: F403
@@ -1177,10 +1177,6 @@ def _verified_generic_sso_tokens(generic_sso: _GenericSSOClient) -> tuple[str | 
     return generic_sso.access_token, assertion_from_sso_login(generic_sso.id_token, generic_sso.refresh_token)
 
 
-class _SSOUserAdmissionError(ProxyException):
-    pass
-
-
 @router.get("/sso/key/generate", tags=["experimental"], include_in_schema=False)
 async def google_login(
     request: Request,
@@ -2191,8 +2187,6 @@ async def get_user_info_from_db(
         )
 
         return user_info
-    except _SSOUserAdmissionError:
-        raise
     except Exception as e:
         if resolved_by_database_only and PrismaDBExceptionHandler.is_database_service_unavailable_error_in_chain(e):
             verbose_proxy_logger.exception("SSO login failed: the database could not resolve the account: %s", e)
@@ -3169,20 +3163,10 @@ async def insert_sso_user(
         metadata={"auth_provider": getattr(result_openid, "provider")} if hasattr(result_openid, "provider") else {},
     )
 
-    from litellm.proxy.proxy_server import premium_user
-
-    with free_sso_user_creation(new_user_request.user_id, enabled=premium_user is not True):
-        try:
-            return await new_user(
-                data=new_user_request,
-                user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
-            )
-        except ProxyException as error:
-            if premium_user is True:
-                raise
-            raise _SSOUserAdmissionError(
-                message=error.message, type=error.type, param=error.param, code=error.code
-            ) from error
+    return await new_user(
+        data=new_user_request,
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
 
 
 DefaultTeamJoin: TypeAlias = Callable[
@@ -3926,8 +3910,6 @@ class SSOAuthenticationHandler:
                     prisma_client=prisma_client,
                 )
             return user_info
-        except _SSOUserAdmissionError:
-            raise
         except Exception as e:
             if (
                 user_info is None
