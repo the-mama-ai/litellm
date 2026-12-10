@@ -109,8 +109,6 @@ impl From<TeamDenial> for Error {
 pub enum PremiumRequired {
     #[error("Oauth2 token validation is only available for premium users. {NOT_PREMIUM_USER}")]
     OAuth2,
-    #[error("JWT Auth is an enterprise only feature. {NOT_PREMIUM_USER}")]
-    Jwt,
 }
 
 /// What the client reads when a model is refused, which never names the models that are allowed.
@@ -188,7 +186,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::premium_required(PremiumRequired::Jwt.into())]
+    #[case::premium_required(PremiumRequired::OAuth2.into())]
     #[case::end_user_budget(Error::EndUserBudgetExceeded(over_budget()))]
     #[case::missing_key(KeyDenial::MissingKey.into())]
     #[case::malformed_key(KeyDenial::MalformedKey.into())]

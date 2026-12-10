@@ -515,11 +515,10 @@ async def _resolve_jwt_auth(
     from litellm.proxy.proxy_server import (  # noqa: PLC0415  # proxy globals initialized at startup
         general_settings,
         litellm_jwtauth,
-        premium_user,
         prisma_client,
     )
 
-    if general_settings.get("enable_jwt_auth") is not True or premium_user is not True:
+    if general_settings.get("enable_jwt_auth") is not True:
         return None
     if prisma_client is None:
         if report_outages:

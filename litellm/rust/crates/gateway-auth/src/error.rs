@@ -216,7 +216,7 @@ mod tests {
     #[case::a_key_the_host_does_not_serve(auth_core::Error::NeedsPython, "needs_python")]
     #[case::an_expired_key(expired(), "expired")]
     #[case::a_route_for_the_master_key_alone(master_key_only(), "forbidden")]
-    #[case::a_feature_the_license_lacks(PremiumRequired::Jwt.into(), "forbidden")]
+    #[case::a_feature_the_license_lacks(PremiumRequired::OAuth2.into(), "forbidden")]
     #[case::no_key(KeyDenial::MissingKey.into(), "invalid_token")]
     #[case::a_key_nothing_can_look_up(KeyDenial::NoDbConfigured.into(), "invalid_token")]
     #[case::an_unknown_key(not_found(), "invalid_token")]

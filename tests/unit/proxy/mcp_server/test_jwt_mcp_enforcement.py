@@ -45,7 +45,7 @@ def groups_jwt_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_PUBLIC_KEY_URL", "https://idp.example/mcp-enforcement/jwks")
     monkeypatch.setattr(proxy_server, "jwt_http_handler", _Jwks())
     monkeypatch.setattr(proxy_server, "general_settings", {"enable_jwt_auth": True})
-    monkeypatch.setattr(proxy_server, "premium_user", True)
+    monkeypatch.setattr(proxy_server, "premium_user", False)
     monkeypatch.setattr(proxy_server, "litellm_jwtauth", LiteLLM_JWTAuth(team_ids_jwt_field="groups"))
 
 

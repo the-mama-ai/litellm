@@ -311,7 +311,7 @@ def _identity_check(
         return "oauth2" if premium_user is True else None
     if settings.get("enable_oauth2_proxy_auth") is True:
         return "oauth2_proxy"
-    if enable_jwt_auth and premium_user is True and proxy_jwt.is_jwt(token) and jwt_issuer_may_be_litellm(token):
+    if enable_jwt_auth and proxy_jwt.is_jwt(token) and jwt_issuer_may_be_litellm(token):
         return "jwt"
     return None
 

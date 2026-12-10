@@ -8209,38 +8209,6 @@ async def test_cli_session_token_authenticates_when_jwt_auth_enabled_without_lic
 
 
 @pytest.mark.asyncio
-async def test_real_jwt_still_requires_license_when_jwt_auth_enabled(monkeypatch, jwt_proxy):
-    """Guard for the reorder above: the enterprise gate must still reject an
-    actual JWT when there is no license. Moving the premium check inside the
-    is_jwt branch must not open JWT auth to non-premium deployments."""
-    monkeypatch.delenv("EXPERIMENTAL_UI_LOGIN", raising=False)
-    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-salt-cli-test")
-
-    jwt_token = _signed_jwt({"sub": "user1"})
-    mock_request = MagicMock()
-    mock_request.url.path = "/v1/messages"
-    mock_request.method = "POST"
-    mock_request.headers = {"authorization": f"Bearer {jwt_token}"}
-    mock_request.query_params = {}
-
-    with (
-        patch("litellm.proxy.proxy_server.general_settings", {"enable_jwt_auth": True}),
-        patch("litellm.proxy.proxy_server.premium_user", False),
-        patch("litellm.proxy.proxy_server.master_key", "sk-master"),
-        patch("litellm.proxy.proxy_server.prisma_client", None),
-    ):
-        jwt_proxy(LiteLLM_JWTAuth())
-        with pytest.raises(Exception, match="JWT Auth is an enterprise only feature\\. You must be a") as exc_info:
-            await user_api_key_auth(
-                request=mock_request,
-                api_key=f"Bearer {jwt_token}",
-            )
-
-    message = str(getattr(exc_info.value, "message", exc_info.value))
-    assert "enterprise only feature" in message
-
-
-@pytest.mark.asyncio
 async def test_auth_does_not_rewrite_cached_key_object_back_into_cache():
     """A cache-hit auth must not write the token back into the cache.
 
@@ -10680,23 +10648,6 @@ async def test_jwt_shaped_key_error_names_enable_jwt_auth_when_disabled():
 
     assert "enable_jwt_auth" not in opaque_error.message
     assert "enable_jwt_auth" not in two_segment_error.message
-
-
-@pytest.mark.asyncio
-async def test_unlicensed_jwt_auth_is_forbidden_not_unauthorized():
-    """
-    JWT auth is enterprise-gated. An unlicensed install must answer 403 like
-    every other enterprise gate; a 401 tells the client its credential was
-    wrong and invites a retry loop that can never succeed.
-    """
-    error = await _proxy_exception_for_key(
-        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzdmMtMSJ9.c2lnbmF0dXJl",
-        {"enable_jwt_auth": True},
-        False,
-    )
-
-    assert error.code == "403"
-    assert "enterprise" in error.message.lower()
 
 
 class TestLitellmReceivedAtStamping:

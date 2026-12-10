@@ -322,10 +322,10 @@ mod tests {
         }
     )]
     #[case::premium(
-        PremiumRequired::Jwt.into(),
+        PremiumRequired::OAuth2.into(),
         PublicDenial::Proxy {
             status: 403,
-            message: PremiumRequired::Jwt.to_string(),
+            message: PremiumRequired::OAuth2.to_string(),
             error_type: ErrorType::Auth,
             param: Some("premium_user".to_owned()),
         }

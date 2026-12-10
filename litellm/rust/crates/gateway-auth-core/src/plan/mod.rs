@@ -17,8 +17,8 @@ pub struct Settings {
     jwt_auth: bool,
     /// [`litellm_jwtauth.custom_validate`](litellm_config::JwtAuthSettings::custom_validate) is set
     jwt_operator_code: bool,
-    /// An enterprise license ([`HostFacts::premium`](crate::HostFacts::premium)), which JWT auth and
-    /// OAuth2 introspection need.
+    /// An enterprise license ([`HostFacts::premium`](crate::HostFacts::premium)), which OAuth2
+    /// introspection needs.
     premium: bool,
 }
 
@@ -90,8 +90,12 @@ impl Plan {
     fn license(self) -> Option<PremiumRequired> {
         match self {
             Self::OAuth2Introspection => Some(PremiumRequired::OAuth2),
-            Self::JwtWithOperatorCode | Self::Jwt => Some(PremiumRequired::Jwt),
-            Self::Public | Self::OAuth2Proxy | Self::PassThroughOpen | Self::Key => None,
+            Self::Public
+            | Self::OAuth2Proxy
+            | Self::JwtWithOperatorCode
+            | Self::Jwt
+            | Self::PassThroughOpen
+            | Self::Key => None,
         }
     }
 }
@@ -226,14 +230,14 @@ mod tests {
     }
 
     #[rstest]
-    fn jwt_without_license_is_refused(settings: Settings) {
+    fn jwt_without_license_is_authenticated(settings: Settings) {
         let settings = Settings {
             premium: false,
             ..settings
         };
         assert_eq!(
             plan(&request("/chat/completions", &Token::new(JWT)), &settings),
-            Err(PremiumRequired::Jwt)
+            Ok(Plan::Jwt)
         );
         assert_eq!(
             plan(&request("/chat/completions", &Token::new(KEY)), &settings),
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[rstest]
-    fn routed_jwt_needs_a_license(settings: Settings) {
+    fn only_the_oauth2_routed_jwt_needs_a_license(settings: Settings) {
         let settings = Settings {
             premium: false,
             introspection: Introspection::new(&GeneralSettings {
@@ -336,10 +340,7 @@ mod tests {
             ..request("/chat/completions", &token)
         };
         assert_eq!(plan(&routed, &settings), Err(PremiumRequired::OAuth2));
-        assert_eq!(
-            plan(&request("/team/new", &token), &settings),
-            Err(PremiumRequired::Jwt)
-        );
+        assert_eq!(plan(&request("/team/new", &token), &settings), Ok(Plan::Jwt));
     }
 
     #[rstest]
