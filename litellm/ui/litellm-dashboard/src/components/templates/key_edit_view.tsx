@@ -535,7 +535,6 @@ function KeyEditSession({
 
           <ModelMaxBudgetField
             key={keyData.token}
-            premiumUser={premiumUser}
             value={modelBudget.value}
             onChange={modelBudget.setValue}
             availableModels={availableModels}

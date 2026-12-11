@@ -28,7 +28,6 @@ export interface MemberAdditionalField {
   min?: number;
   placeholder?: string;
   availableModels?: string[];
-  premiumUser?: boolean;
 }
 
 export interface MemberFieldsConfig {

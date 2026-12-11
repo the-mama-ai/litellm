@@ -22,7 +22,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/cva.config";
-import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { useZodForm } from "@/lib/forms/useZodForm";
 import { mapBulkUserEdit } from "./bulk-edit-form/mapper";
 import { bulkUserTeamDefaults, bulkUserTeamSchema } from "./bulk-edit-form/schema";
@@ -53,7 +52,6 @@ const BulkEditUserModal: React.FC<BulkEditUserModalProps> = ({
   allowAllUsers = false,
 }) => {
   const { t } = useTranslation();
-  const { premiumUser } = useAuthorized();
   const [loading, setLoading] = useState(false);
   const { control, getValues, reset } = useZodForm(bulkUserTeamSchema, { defaultValues: bulkUserTeamDefaults });
   const { field: selectedTeamsField } = useController({ control, name: "selectedTeams" });
@@ -366,7 +364,6 @@ const BulkEditUserModal: React.FC<BulkEditUserModalProps> = ({
           userModels={userModels}
           possibleUIRoles={possibleUIRoles}
           isBulkEdit={true}
-          premiumUser={premiumUser === true}
         />
 
         {loading && (

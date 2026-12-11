@@ -137,7 +137,6 @@ describe("EditMembership submit payload", () => {
           label: "Per-Model Budgets",
           type: "model-max-budget" as const,
           availableModels: ["gpt-4o"],
-          premiumUser: true,
         },
       ],
     };
@@ -168,7 +167,6 @@ describe("EditMembership submit payload", () => {
           label: "Per-Model Budgets",
           type: "model-max-budget" as const,
           availableModels: ["gpt-4o"],
-          premiumUser: true,
         },
       ],
     };
@@ -450,7 +448,6 @@ it("discards an unfinished per-model budget row when an edit session is reopened
         label: "Per-Model Budgets",
         type: "model-max-budget" as const,
         availableModels: ["gpt-4o"],
-        premiumUser: true,
       },
     ],
   };

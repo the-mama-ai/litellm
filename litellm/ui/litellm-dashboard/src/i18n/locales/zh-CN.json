@@ -3404,7 +3404,6 @@
         "calendarMonth": "自然月"
       },
       "modelPattern": "模型匹配模式",
-      "premiumHint": "高级功能 - 升级后即可设置按模型预算",
       "blurb": "按模型在各自的周期内限制费用。为不带前缀的模型名称设置的预算，同样适用于该模型带提供商前缀的写法。选择一个访问组，或输入类似 claude-opus* 的模式，即可让其涵盖的所有模型共享同一预算。",
       "addModelBudget": "添加模型预算",
       "removeModelBudget": "移除模型预算",

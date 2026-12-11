@@ -867,7 +867,6 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
                   </FormField>
                   <ModelMaxBudgetField
                     key={`model-max-budget-${routerSettingsKey}`}
-                    premiumUser={premiumUser}
                     value={modelMaxBudget}
                     onChange={setModelMaxBudget}
                     availableModels={userModels}
@@ -966,7 +965,6 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
                         <ModelMaxBudgetField
                           key={`team-member-model-max-budget-${routerSettingsKey}`}
                           label={t("teams.page.create.fields.teamMemberModelMaxBudget.label")}
-                          premiumUser={premiumUser}
                           value={teamMemberModelMaxBudget}
                           onChange={setTeamMemberModelMaxBudget}
                           availableModels={userModels}

@@ -48,7 +48,6 @@ from litellm.constants import SEMANTIC_CACHE_PARAMS_KEY
 from litellm.litellm_core_utils.core_helpers import as_str_mapping
 from litellm.models.budget import active_rollover_credit
 from litellm.proxy._types import (  # re-exported
-    CommonProxyErrors,
     KeyRequestBase,
     LiteLLM_ManagementEndpoint_MetadataFields,
     LiteLLM_ManagementEndpoint_MetadataFields_Premium,
@@ -148,18 +147,10 @@ def validate_rollover_budget_patch(
 
 def validate_team_model_max_budget(
     model_max_budget: Mapping[str, BudgetConfig] | None,
-    premium_user: bool,
 ) -> None:
     """Reject a team `model_max_budget` the limiter could not enforce (no duration, bad cap, tpm/rpm limits)."""
     if not model_max_budget:
         return
-    if premium_user is not True:
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": f"Setting model_max_budget on a team is an enterprise feature. {CommonProxyErrors.not_premium_user.value}"
-            },
-        )
     for model_name, budget_config in model_max_budget.items():
         if not model_name.strip():
             raise HTTPException(

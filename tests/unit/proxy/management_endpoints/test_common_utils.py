@@ -1529,7 +1529,7 @@ def test_validate_team_model_max_budget_rejects_unenforceable_entries(model_max_
     from litellm.proxy.management_endpoints.common_utils import validate_team_model_max_budget
 
     with pytest.raises(HTTPException) as exc:
-        validate_team_model_max_budget(model_max_budget=model_max_budget, premium_user=True)
+        validate_team_model_max_budget(model_max_budget=model_max_budget)
     assert exc.value.status_code == 400
     assert error in exc.value.detail["error"]
 
@@ -1543,22 +1543,9 @@ def test_validate_team_model_max_budget_accepts_a_zero_cap_and_prefixed_models()
                 "gpt-4o": BudgetConfig(max_budget=0.0, budget_duration="1d"),
                 "openai/gpt-4o-mini": BudgetConfig(max_budget=2.5, budget_duration="30d"),
             },
-            premium_user=True,
         )
         is None
     )
-
-
-def test_validate_team_model_max_budget_is_license_gated_only_when_set() -> None:
-    from litellm.proxy.management_endpoints.common_utils import validate_team_model_max_budget
-
-    validate_team_model_max_budget(model_max_budget=None, premium_user=False)
-    validate_team_model_max_budget(model_max_budget={}, premium_user=False)
-    with pytest.raises(HTTPException) as exc:
-        validate_team_model_max_budget(
-            model_max_budget={"gpt-4o": BudgetConfig(max_budget=1.0, budget_duration="1d")}, premium_user=False
-        )
-    assert exc.value.status_code == 403
 
 
 @pytest.mark.parametrize(

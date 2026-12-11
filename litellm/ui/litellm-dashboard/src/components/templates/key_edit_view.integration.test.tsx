@@ -3,8 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseSelectOption, renderWithProviders, testQueryClient } from "../../../tests/test-utils";
 import { KeyResponse } from "../key_team_helpers/key_list";
-import { MODEL_MAX_BUDGET_PREMIUM_HINT } from "../key_team_helpers/ModelMaxBudgetEditor";
-import i18n from "@/i18n/i18n";
 import {
   fetchMCPServers,
   getPassThroughEndpointsCall,
@@ -1536,22 +1534,13 @@ describe("KeyEditView", () => {
       expect(await screen.findByPlaceholderText("Max Budget")).toHaveValue(99);
     });
 
-    it("should say why the editor is locked when the proxy has no enterprise license", async () => {
+    it("should leave the editor usable when the proxy has no enterprise license", async () => {
       renderWith(false);
 
-      expect(await screen.findByText(i18n.t(MODEL_MAX_BUDGET_PREMIUM_HINT))).toBeInTheDocument();
-    });
-
-    it("should leave the editor usable when the proxy has one", async () => {
-      renderWith(true);
-
       expect(await screen.findByText(/Cap spend per model over its own window/)).toBeInTheDocument();
-      expect(screen.queryByText(i18n.t(MODEL_MAX_BUDGET_PREMIUM_HINT))).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeEnabled();
     });
 
-    // /key/update validates model_max_budget whenever the field is present and
-    // rejects it without a license, so re-sending an untouched budget would turn
-    // every unrelated edit into a 400.
     it("should leave model_max_budget out of an edit that did not touch it", async () => {
       const onSubmit = renderWith(true);
 

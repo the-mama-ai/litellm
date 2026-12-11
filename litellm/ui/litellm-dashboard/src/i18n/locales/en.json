@@ -3436,7 +3436,6 @@
         "calendarMonth": "Calendar month"
       },
       "modelPattern": "Model pattern",
-      "premiumHint": "Premium feature - Upgrade to set per-model budgets",
       "blurb": "Cap spend per model over its own window. A budget set on the bare model name also covers the provider-prefixed spelling of that model. Pick an access group, or type a pattern like claude-opus*, to share one budget across every model it covers.",
       "addModelBudget": "Add Model Budget",
       "removeModelBudget": "Remove model budget",

@@ -1633,7 +1633,6 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
             <div className="sm:col-span-2">
               <ModelMaxBudgetField
                 label={t("teams.teamInfo.editForm.teamMemberSettings.defaultPerModelBudget")}
-                premiumUser={premiumUser}
                 value={teamMemberModelMaxBudget}
                 onChange={setTeamMemberModelMaxBudget}
                 availableModels={teamPerModelLimitOptions(info.models, info.access_group_models ?? [], userModels)}
@@ -2215,7 +2214,6 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                   </FormField>
 
                   <ModelMaxBudgetField
-                    premiumUser={premiumUser}
                     value={teamModelMaxBudget}
                     onChange={setTeamModelMaxBudget}
                     availableModels={perModelLimitModels}
@@ -3110,7 +3108,6 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
               ),
               type: "model-max-budget" as const,
               availableModels: perModelLimitModels,
-              premiumUser,
             },
             {
               name: "tpm_limit",

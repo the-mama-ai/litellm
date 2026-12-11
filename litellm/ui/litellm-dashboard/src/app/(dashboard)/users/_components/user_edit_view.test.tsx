@@ -899,9 +899,6 @@ describe("UserEditView", () => {
       expect(onSubmit).not.toHaveBeenCalled();
     });
 
-    // /user/new validates model_max_budget behind an enterprise license, so a
-    // form that re-sends what is already stored turns an unrelated edit into a
-    // 400 on a proxy without one.
     describe("per-model budgets", () => {
       const withStoredBudgets = {
         ...MOCK_USER_DATA,
@@ -912,7 +909,7 @@ describe("UserEditView", () => {
       };
 
       it("should leave model_max_budget out of an edit that did not touch it", async () => {
-        const payload = await submittedPayload({ userData: withStoredBudgets, premiumUser: true });
+        const payload = await submittedPayload({ userData: withStoredBudgets });
 
         expect(payload).not.toHaveProperty("model_max_budget");
       });
@@ -927,7 +924,7 @@ describe("UserEditView", () => {
         renderWithProviders(
           <UserEditView
             {...defaultProps}
-            premiumUser={true}
+           
             onSubmit={onSubmit}
             userData={{
               ...MOCK_USER_DATA,
@@ -972,11 +969,11 @@ describe("UserEditView", () => {
         });
 
         const { rerender } = renderWithProviders(
-          <UserEditView {...defaultProps} premiumUser={true} userData={withBudget(5, "user-a")} />,
+          <UserEditView {...defaultProps} userData={withBudget(5, "user-a")} />,
         );
         expect(await screen.findByPlaceholderText("Max Budget")).toHaveValue(5);
 
-        rerender(<UserEditView {...defaultProps} premiumUser={true} userData={withBudget(99, "user-b")} />);
+        rerender(<UserEditView {...defaultProps} userData={withBudget(99, "user-b")} />);
 
         expect(await screen.findByPlaceholderText("Max Budget")).toHaveValue(99);
       });
@@ -990,7 +987,7 @@ describe("UserEditView", () => {
           <UserEditView
             {...defaultProps}
             isBulkEdit={true}
-            premiumUser={true}
+           
             userData={{
               ...MOCK_USER_DATA,
               user_info: {
@@ -1012,7 +1009,7 @@ describe("UserEditView", () => {
       });
 
       it("should leave the editor usable when the proxy has one", async () => {
-        renderWithProviders(<UserEditView {...defaultProps} userData={withStoredBudgets} premiumUser={true} />);
+        renderWithProviders(<UserEditView {...defaultProps} userData={withStoredBudgets} />);
 
         expect(await screen.findByPlaceholderText("Max Budget")).toBeEnabled();
       });

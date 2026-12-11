@@ -48,7 +48,6 @@ interface UserEditViewProps {
   possibleUIRoles: Record<string, Record<string, string>> | null;
   isBulkEdit?: boolean;
   objectPermission?: ObjectPermission | null;
-  premiumUser?: boolean;
 }
 
 const MCP_SELECTION_SHAPE = z.object({
@@ -168,7 +167,6 @@ export function UserEditView({
   possibleUIRoles,
   isBulkEdit = false,
   objectPermission,
-  premiumUser = false,
 }: UserEditViewProps) {
   const { t } = useTranslation();
   const canEditPermissions = !isBulkEdit && isProxyAdminRole(userRole || "");
@@ -407,7 +405,6 @@ export function UserEditView({
           {!isBulkEdit && (
             <ModelMaxBudgetField
               key={userData.user_id}
-              premiumUser={premiumUser}
               value={modelMaxBudget}
               onChange={setModelMaxBudget}
               availableModels={userModels}

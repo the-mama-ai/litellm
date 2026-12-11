@@ -1258,7 +1258,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                               value={modelMaxBudget}
                               onChange={setModelMaxBudget}
                               availableModels={modelsToPick}
-                              premiumUser={premiumUser === true}
                             />
                           </Field>
                           <Field className="mt-4">

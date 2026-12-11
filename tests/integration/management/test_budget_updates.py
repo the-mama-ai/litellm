@@ -213,28 +213,15 @@ def test_partial_update_keeps_sibling_budget_fields(gateway: Gateway) -> None:
         _assert_budget(gateway, budget_id, expected, pinned - timedelta(microseconds=1), timedelta(microseconds=1))
 
 
-def test_model_max_budget_update_is_refused_by_the_handler_without_a_license(gateway: Gateway, tmp_path: Path) -> None:
+def test_model_max_budget_update_is_served_without_a_license(gateway: Gateway, tmp_path: Path) -> None:
     model_budget: Final[dict[str, JsonValue]] = {"openai/gpt-4o-mini": {"max_budget": 1, "budget_duration": "1d"}}
+    updated_budget: Final[dict[str, JsonValue]] = {"openai/gpt-4o-mini": {"max_budget": 2.0, "budget_duration": "1d"}}
     with gateway.scenario() as scenario:
         budget_id: Final = scenario.budget(max_budget=10.0, model_max_budget=model_budget)
         before: Final = _budget_row(budget_id)
         with owned_proxy(gateway, tmp_path, {}, remove_environment=("LITELLM_LICENSE",)) as unlicensed:
-            rejected: Final = unlicensed.request(
-                "POST",
-                "/budget/update",
-                {"budget_id": budget_id, "model_max_budget": {"openai/gpt-4o-mini": {"max_budget": 2}}},
+            served: Final = unlicensed.request(
+                "POST", "/budget/update", {"budget_id": budget_id, "model_max_budget": updated_budget}
             )
-            assert rejected.status_code == 400, rejected.text
-            assert rejected.json() == {
-                "detail": {
-                    "error": "Invalid model_max_budget: You must have an enterprise license to set model_max_budget. "
-                    "You must be a LiteLLM Enterprise user to use this feature. If you have a license please set "
-                    "`LITELLM_LICENSE` in your env. Get a 7 day trial key here: https://www.litellm.ai/enterprise#trial. "
-                    "\nPricing: https://www.litellm.ai/#pricing. Example of valid model_max_budget: "
-                    "https://docs.litellm.ai/docs/proxy/users"
-                }
-            }, rejected.text
-            assert _budget_row(budget_id) == before
-            served: Final = unlicensed.request("POST", "/budget/update", {"budget_id": budget_id, "max_budget": 20.0})
             assert served.status_code == 200, served.text
-            assert _budget_row(budget_id) == {**before, "max_budget": 20.0}
+            assert _budget_row(budget_id) == {**before, "model_max_budget": updated_budget}

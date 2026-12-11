@@ -94,7 +94,7 @@ export default function UserInfoView({
   startInEditMode = false,
 }: UserInfoViewProps) {
   const { t, i18n: locale } = useTranslation();
-  const { premiumUser, userId: signedInUserId } = useAuthorized();
+  const { userId: signedInUserId } = useAuthorized();
   const canViewAutoRouterUsage = hasProxyWideSpendView(userRole);
   const canViewUserUsage = canViewAutoRouterUsage || (Boolean(userId.trim()) && userId === signedInUserId);
   const activityDateRange = useActivityDateRange();
@@ -636,7 +636,6 @@ export default function UserInfoView({
                 userModels={userModels}
                 possibleUIRoles={possibleUIRoles}
                 objectPermission={userData.object_permission}
-                premiumUser={premiumUser === true}
               />
             ) : (
               <div className="space-y-4">

@@ -191,7 +191,6 @@ const MemberModal = <T extends BaseMember>({
                 value={isModelMaxBudget(value) ? value : {}}
                 onChange={onChange}
                 availableModels={field.availableModels ?? []}
-                premiumUser={field.premiumUser ?? false}
               />
             );
           case "utc-datetime":

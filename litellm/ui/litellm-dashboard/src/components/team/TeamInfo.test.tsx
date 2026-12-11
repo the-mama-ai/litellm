@@ -1834,7 +1834,7 @@ describe("TeamInfoView", () => {
       expect(await screen.findByText("Per-Model Budget (gpt-4): $5 per 1d, spent $1.25")).toBeInTheDocument();
     });
 
-    it("seeds the editor from the stored budget and keeps it read-only without an enterprise license", async () => {
+    it("seeds the editor from the stored budget and leaves it editable without an enterprise license", async () => {
       const user = userEvent.setup({ delay: null });
       vi.mocked(networking.teamInfoCall).mockResolvedValue(teamWithModelBudget());
 
@@ -1843,8 +1843,8 @@ describe("TeamInfoView", () => {
       await openSettingsEditor(user);
 
       expect(screen.getByPlaceholderText("Max Budget")).toHaveValue(5);
-      expect(screen.getByPlaceholderText("Max Budget")).toBeDisabled();
-      expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeDisabled();
+      expect(screen.getByPlaceholderText("Max Budget")).toBeEnabled();
+      expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeEnabled();
     });
 
     it("leaves model_max_budget out of a save that did not touch it", async () => {

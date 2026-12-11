@@ -80,14 +80,10 @@ export const modelMaxBudgetToEntries = (budget: ModelMaxBudget | null | undefine
     extra: Object.fromEntries(Object.entries(config ?? {}).filter(([field]) => !MODELLED_FIELDS.includes(field))),
   }));
 
-export const MODEL_MAX_BUDGET_PREMIUM_HINT: ParseKeys = "keyTeamHelpers.modelMaxBudgetEditor.premiumHint";
-
 interface ModelMaxBudgetEditorProps {
   value: ModelMaxBudget;
   onChange: (value: ModelMaxBudget) => void;
   availableModels: string[];
-  /** The proxy rejects a populated model_max_budget without an enterprise license. */
-  premiumUser: boolean;
   usage?: Record<string, ModelBudgetUsage> | null;
 }
 
@@ -95,7 +91,6 @@ export function ModelMaxBudgetEditor({
   value,
   onChange,
   availableModels,
-  premiumUser,
   usage,
 }: ModelMaxBudgetEditorProps) {
   const { t } = useTranslation();
@@ -125,21 +120,16 @@ export function ModelMaxBudgetEditor({
     emitChange(entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
 
   const usedModels = new Set(entries.map((entry) => entry.model).filter(Boolean));
-  const hintWhenLocked = premiumUser ? undefined : t(MODEL_MAX_BUDGET_PREMIUM_HINT);
   const periodItems = MODEL_BUDGET_PERIOD_OPTIONS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }));
   const modelPatternValue = { hint: t(MODEL_PATTERN_VALUE.hintKey), accepts: MODEL_PATTERN_VALUE.accepts };
 
-  const blurb = (
-    <div className="text-xs text-muted-foreground">
-      {premiumUser ? t("keyTeamHelpers.modelMaxBudgetEditor.blurb") : t(MODEL_MAX_BUDGET_PREMIUM_HINT)}
-    </div>
-  );
+  const blurb = <div className="text-xs text-muted-foreground">{t("keyTeamHelpers.modelMaxBudgetEditor.blurb")}</div>;
 
   if (entries.length === 0) {
     return (
       <div>
         <div className="mb-2">{blurb}</div>
-        <Button variant="outline" size="sm" onClick={addEntry} disabled={!premiumUser} title={hintWhenLocked}>
+        <Button variant="outline" size="sm" onClick={addEntry}>
           <Plus className="w-3 h-3" />
           {t("keyTeamHelpers.modelMaxBudgetEditor.addModelBudget")}
         </Button>
@@ -158,8 +148,6 @@ export function ModelMaxBudgetEditor({
             <button
               type="button"
               onClick={() => removeEntry(entry.id)}
-              disabled={!premiumUser}
-              title={hintWhenLocked}
               aria-label={t("keyTeamHelpers.modelMaxBudgetEditor.removeModelBudget")}
               className="absolute top-2 right-2 text-muted-foreground hover:text-destructive transition-colors p-1"
             >
@@ -178,7 +166,6 @@ export function ModelMaxBudgetEditor({
                 emptyText={t("keyTeamHelpers.modelMaxBudgetEditor.noModels")}
                 customValue={modelPatternValue}
                 reservedValues={entries.flatMap((other) => (other.id !== entry.id && other.model ? [other.model] : []))}
-                disabled={!premiumUser}
               />
             </div>
 
@@ -199,7 +186,6 @@ export function ModelMaxBudgetEditor({
                     updateEntry(entry.id, { budgetLimit: Number.isNaN(typed) ? null : typed });
                   }}
                   placeholder={t("keyTeamHelpers.modelMaxBudgetEditor.maxSpend")}
-                  disabled={!premiumUser}
                 />
               </InputGroup>
               <Select
@@ -207,7 +193,7 @@ export function ModelMaxBudgetEditor({
                 value={entry.timePeriod}
                 onValueChange={(period: string | null) => period && updateEntry(entry.id, { timePeriod: period })}
               >
-                <SelectTrigger className="w-[150px]" disabled={!premiumUser} title={hintWhenLocked}>
+                <SelectTrigger className="w-[150px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -231,7 +217,7 @@ export function ModelMaxBudgetEditor({
           </div>
         );
       })}
-      <Button variant="outline" size="sm" onClick={addEntry} disabled={!premiumUser} title={hintWhenLocked}>
+      <Button variant="outline" size="sm" onClick={addEntry}>
         <Plus className="w-3 h-3" />
         {t("keyTeamHelpers.modelMaxBudgetEditor.addModelBudget")}
       </Button>

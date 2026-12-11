@@ -9349,25 +9349,9 @@ async def _enforce_unique_key_alias(
             )
 
 
-def require_model_max_budget_license(model_max_budget: object) -> None:
-    """Refuse a non-empty model_max_budget on a proxy without an enterprise license."""
-    if not model_max_budget:
-        return
-    from litellm.proxy.proxy_server import CommonProxyErrors, premium_user
-
-    if premium_user is not True:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "Invalid model_max_budget: You must have an enterprise license to set model_max_budget. "
-                + CommonProxyErrors.not_premium_user.value
-            },
-        )
-
-
 def validate_model_max_budget(model_max_budget: dict | None) -> None:
     """
-    Validate the model_max_budget is GenericBudgetConfigType + enforce user has an enterprise license
+    Validate the model_max_budget is GenericBudgetConfigType
 
     Raises:
         Exception: If model_max_budget is not a valid GenericBudgetConfigType
@@ -9378,12 +9362,6 @@ def validate_model_max_budget(model_max_budget: dict | None) -> None:
         if len(model_max_budget) == 0:
             return
         if model_max_budget is not None:
-            from litellm.proxy.proxy_server import CommonProxyErrors, premium_user
-
-            if premium_user is not True:
-                raise ValueError(
-                    f"You must have an enterprise license to set model_max_budget. {CommonProxyErrors.not_premium_user.value}"
-                )
             for _model, _budget_info in model_max_budget.items():
                 assert isinstance(_model, str)
 
