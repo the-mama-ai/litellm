@@ -49,7 +49,6 @@ interface ViewUserDashboardProps {
   userID: string | null;
   teams: any[] | null;
   orgAdminOrgIds?: Array<{ organization_id: string; organization_alias: string }> | null;
-  premiumUser?: boolean;
 }
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -65,7 +64,6 @@ const ViewUserDashboard: React.FC<ViewUserDashboardProps> = ({
   userID,
   teams,
   orgAdminOrgIds,
-  premiumUser = false,
 }) => {
   const { t } = useTranslation();
   const controlPlane = useControlPlane();
@@ -347,7 +345,6 @@ const ViewUserDashboard: React.FC<ViewUserDashboardProps> = ({
               userID={userID}
               accessToken={accessToken}
               possibleUIRoles={possibleUIRoles}
-              premiumUser={premiumUser}
             />
           )}
 

@@ -55,7 +55,6 @@ interface CreateuserProps {
   possibleUIRoles: null | Record<string, Record<string, string>>;
   onUserCreated?: (userId: string) => void;
   isEmbedded?: boolean;
-  premiumUser?: boolean;
 }
 
 // Define an interface for the UI settings
@@ -137,7 +136,6 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
   possibleUIRoles,
   onUserCreated,
   isEmbedded = false,
-  premiumUser = false,
 }) => {
   const { t } = useTranslation();
   const controlPlane = useControlPlane();
@@ -458,7 +456,6 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
                 </Field>
 
                 <ModelMaxBudgetField
-                  premiumUser={premiumUser}
                   value={modelMaxBudget}
                   onChange={setModelMaxBudget}
                   availableModels={userModels}

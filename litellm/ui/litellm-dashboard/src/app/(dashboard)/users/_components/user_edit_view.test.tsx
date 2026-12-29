@@ -1002,13 +1002,7 @@ describe("UserEditView", () => {
         expect(screen.queryByPlaceholderText("Max Budget")).not.toBeInTheDocument();
       });
 
-      it("should lock the editor when the proxy has no enterprise license", async () => {
-        renderWithProviders(<UserEditView {...defaultProps} userData={withStoredBudgets} />);
-
-        expect(await screen.findByPlaceholderText("Max Budget")).toBeDisabled();
-      });
-
-      it("should leave the editor usable when the proxy has one", async () => {
+      it("should leave the editor usable without an enterprise license", async () => {
         renderWithProviders(<UserEditView {...defaultProps} userData={withStoredBudgets} />);
 
         expect(await screen.findByPlaceholderText("Max Budget")).toBeEnabled();
