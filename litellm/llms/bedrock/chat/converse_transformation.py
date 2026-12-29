@@ -8,7 +8,7 @@ import re
 import time
 import types
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from itertools import chain, takewhile
+from itertools import accumulate, chain, takewhile
 from typing import TYPE_CHECKING, Final, Literal, cast, overload
 
 import httpx
@@ -23,6 +23,7 @@ from litellm.constants import (
     BEDROCK_MIN_THINKING_BUDGET_TOKENS,
     DEFAULT_MAX_RECURSE_DEPTH,
     DROP_UNSUPPORTED_PARAMS_HINT,
+    JSON_MODE_PREAMBLE_TEXT_KEY,
     RESPONSE_FORMAT_TOOL_NAME,
     RESPONSE_FORMAT_UNFORCED_TOOL_DESCRIPTION,
 )
@@ -42,7 +43,10 @@ from litellm.litellm_core_utils.core_helpers import (
     safe_deep_copy,
 )
 from litellm.litellm_core_utils.litellm_logging import Logging
-from litellm.litellm_core_utils.prompt_templates.common_utils import invalid_type_message
+from litellm.litellm_core_utils.prompt_templates.common_utils import (
+    invalid_type_message,
+    thinking_block_without_text_offset,
+)
 from litellm.litellm_core_utils.prompt_templates.factory import (
     BedrockConverseMessagesProcessor,
     _bedrock_converse_messages_pt,
@@ -191,6 +195,7 @@ ADAPTIVE_THINKING_ON_UNRESOLVED_ARN_WARNING: Final = (
     f"`model_info.base_model` on the deployment to {UNRESOLVED_ARN_BASE_MODEL_TARGET}. "
     f"{UNRESOLVED_ARN_SDK_BASE_MODEL_ADVICE} LiteLLM then sends adaptive thinking as requested."
 )
+DROP_UNSUPPORTED_EFFORT_WARNING: Final = "Dropping `output_config.effort` for model=%s under drop_params: %s"
 
 # Computer use tool prefixes supported by Bedrock
 BEDROCK_COMPUTER_USE_TOOLS: Final = [
@@ -1052,31 +1057,73 @@ class AmazonConverseConfig(BaseConfig):
                         output_config=existing_output_config,
                     )
                     mapped_effort = existing_output_config["effort"]
-                    self._validate_anthropic_adaptive_effort(model=model, effort=mapped_effort)
+                    if not (drop_params or litellm.drop_params is True):
+                        self._validate_anthropic_adaptive_effort(model=model, effort=mapped_effort)
                     optional_params["output_config"] = existing_output_config
                     optional_params[_OUTPUT_CONFIG_NORMALIZED] = True
 
     @staticmethod
+    def _anthropic_adaptive_effort_error(model: str, effort: object, checks_tier: bool) -> str | None:
+        """Why ``output_config.effort`` is not valid on ``model``, or None when it is."""
+        valid_efforts: Final = {"high", "medium", "low", "xhigh", "max"}
+        if not isinstance(effort, str) or effort not in valid_efforts:
+            return (
+                f"Invalid reasoning_effort/output_config.effort value: "
+                f"{effort!r}. Must be one of: 'low', 'medium', 'high', "
+                f"'xhigh', or 'max'."
+            )
+        if not checks_tier:
+            return None
+        return AnthropicConfig.validate_effort_for_model(model=model, effort=effort, custom_llm_provider="bedrock")
+
+    @staticmethod
     def _validate_anthropic_adaptive_effort(model: str, effort: str) -> None:
         """Validate ``output_config.effort`` for adaptive-thinking Claude 4.6/4.7."""
-        valid_efforts: Final = {"high", "medium", "low", "xhigh", "max"}
-        if effort not in valid_efforts:
-            raise litellm.exceptions.BadRequestError(
-                message=(
-                    f"Invalid reasoning_effort/output_config.effort value: "
-                    f"{effort!r}. Must be one of: 'low', 'medium', 'high', "
-                    f"'xhigh', or 'max'."
-                ),
-                model=model,
-                llm_provider="bedrock_converse",
-            )
-        error = AnthropicConfig.validate_effort_for_model(model=model, effort=effort, custom_llm_provider="bedrock")
+        error: Final = AmazonConverseConfig._anthropic_adaptive_effort_error(model, effort, checks_tier=True)
         if error is not None:
             raise litellm.exceptions.BadRequestError(
                 message=error,
                 model=model,
                 llm_provider="bedrock_converse",
             )
+
+    @staticmethod
+    def _anthropic_output_config_to_send(
+        model: str,
+        base_model: str,
+        output_config: Mapping[str, object],
+        already_normalized: bool,
+        drops_unsupported_effort: bool,
+    ) -> Mapping[str, object] | None:
+        if is_bedrock_application_inference_profile_arn(model):
+            return output_config
+        if not base_model.startswith("anthropic"):
+            return None
+        model_lists_effort: Final = AnthropicConfig.model_supports_effort_param(model, "bedrock")
+        model_takes_effort: Final = model_lists_effort or AnthropicConfig.is_adaptive_thinking_model(model, "bedrock")
+        if drops_unsupported_effort and not model_takes_effort:
+            litellm.verbose_logger.warning(DROP_UNSUPPORTED_OUTPUT_CONFIG_WARNING, model)
+            return None
+        normalized_output_config: Final = dict(output_config)
+        if not already_normalized:
+            normalize_bedrock_opus_output_config_effort(model=model, output_config=normalized_output_config)
+        effort: Final = normalized_output_config.get("effort")
+        effort_error: Final = (
+            None
+            if effort is None
+            else AmazonConverseConfig._anthropic_adaptive_effort_error(model, effort, checks_tier=model_lists_effort)
+        )
+        if effort_error is None:
+            return normalized_output_config
+        if not drops_unsupported_effort:
+            raise litellm.exceptions.BadRequestError(
+                message=effort_error,
+                model=model,
+                llm_provider="bedrock_converse",
+            )
+        litellm.verbose_logger.warning(DROP_UNSUPPORTED_EFFORT_WARNING, model, effort_error)
+        output_config_without_effort: Final = {k: v for k, v in normalized_output_config.items() if k != "effort"}
+        return output_config_without_effort or None
 
     @staticmethod
     def _clamp_thinking_budget_tokens(optional_params: dict[str, object]) -> None:
@@ -2508,28 +2555,19 @@ class AmazonConverseConfig(BaseConfig):
         self._map_output_config_effort(
             model, optional_params, serializable_request_params, drop_params, outranked=output_config_effort_outranked
         )
-        if anthropic_output_config is not None and isinstance(anthropic_output_config, dict):
-            # Application inference profile ARNs hide the underlying model, so the
-            # effort ceiling and capability gates below cannot run; forward
-            # verbatim (like ``thinking``) and let Bedrock enforce.
-            if is_bedrock_application_inference_profile_arn(model):
-                serializable_request_params["output_config"] = anthropic_output_config
-            elif base_model.startswith("anthropic"):
-                if litellm.drop_params is True and not AnthropicConfig.model_supports_effort_param(model, "bedrock"):
-                    litellm.verbose_logger.warning(
-                        DROP_UNSUPPORTED_OUTPUT_CONFIG_WARNING,
-                        model,
-                    )
-                else:
-                    if not anthropic_output_config_already_normalized:
-                        normalize_bedrock_opus_output_config_effort(
-                            model=model,
-                            output_config=anthropic_output_config,
-                        )
-                    effort: Final = anthropic_output_config.get("effort")
-                    if effort is not None:
-                        self._validate_anthropic_adaptive_effort(model=model, effort=effort)
-                    serializable_request_params["output_config"] = anthropic_output_config
+        anthropic_output_config_to_send: Final = (
+            self._anthropic_output_config_to_send(
+                model=model,
+                base_model=base_model,
+                output_config=anthropic_output_config,
+                already_normalized=anthropic_output_config_already_normalized,
+                drops_unsupported_effort=litellm.drop_params is True or drop_params,
+            )
+            if isinstance(anthropic_output_config, dict)
+            else None
+        )
+        if anthropic_output_config_to_send is not None:
+            serializable_request_params["output_config"] = anthropic_output_config_to_send
 
         if _has_native_text_format(output_config) and self._deployment_is_openai_gpt(model, deployment_base_model):
             serializable_request_params["text"] = _text_with_strict_format(serializable_request_params.get("text"))
@@ -3253,6 +3291,85 @@ class AmazonConverseConfig(BaseConfig):
         return thinking_blocks_list
 
     @staticmethod
+    def _text_length(content: ContentBlock) -> int:
+        if "text" not in content:
+            return 0
+        return len(parse_content_for_reasoning(content["text"])[1] or "")
+
+    @staticmethod
+    def _citation_text_length(content: ContentBlock) -> int:
+        if "citationsContent" not in content:
+            return 0
+        return sum(
+            len(text)
+            for part in content["citationsContent"].get("content") or ()
+            if isinstance(text := part.get("text"), str)
+        )
+
+    @staticmethod
+    def _text_written_before_reasoning(content_blocks: Sequence[ContentBlock]) -> tuple[int, ...]:
+        """
+        For each ``reasoningContent`` block, the length of the response text written before it.
+        """
+        written_before: Final = tuple(
+            accumulate(
+                (
+                    AmazonConverseConfig._text_length(content) + AmazonConverseConfig._citation_text_length(content)
+                    for content in content_blocks
+                ),
+                initial=0,
+            )
+        )
+        return tuple(
+            before + AmazonConverseConfig._text_length(content)
+            for content, before in zip(content_blocks, written_before)
+            if "reasoningContent" in content
+        )
+
+    @staticmethod
+    def _at_text_offset(
+        block: ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock, text_offset: int
+    ) -> ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock:
+        if not text_offset:
+            return block
+        if block["type"] == "thinking":
+            return {**block, "text_offset": text_offset}
+        return {**block, "text_offset": text_offset}
+
+    @staticmethod
+    def _without_text_offsets(
+        thinking_blocks: Sequence[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock] | None,
+    ) -> tuple[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock, ...]:
+        return cast(  # cast-ok: the same blocks minus text_offset
+            "tuple[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock, ...]",
+            tuple(thinking_block_without_text_offset(block) for block in thinking_blocks or ()),
+        )
+
+    @staticmethod
+    def _written_after_text(
+        thinking_blocks: Sequence[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock],
+        content_blocks: Sequence[ContentBlock],
+    ) -> tuple[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock, ...]:
+        """
+        A thinking block is signed over the text written before it, so a block
+        that follows text carries the length of that text as ``text_offset``.
+        """
+        signed_positions: Final = tuple(
+            index
+            for index, block in enumerate(
+                content["reasoningContent"] for content in content_blocks if "reasoningContent" in content
+            )
+            if "reasoningText" in block or "redactedContent" in block
+        )
+        offsets: Final = AmazonConverseConfig._text_written_before_reasoning(content_blocks)
+        if len(signed_positions) != len(thinking_blocks):
+            return tuple(thinking_blocks)
+        return tuple(
+            AmazonConverseConfig._at_text_offset(block, offsets[position])
+            for block, position in zip(thinking_blocks, signed_positions)
+        )
+
+    @staticmethod
     def _parse_cache_details(usage: ConverseTokenUsageBlock) -> "CacheCreationTokenDetails | None":
         """Split ``cacheDetails`` into 5m/1h buckets, or ``None`` unless the split fully
         accounts for ``cacheWriteInputTokens``, since a partial or unrecognized-ttl
@@ -3631,7 +3748,21 @@ class AmazonConverseConfig(BaseConfig):
             json_mode_content_str: str | None = tools[0]["function"].get("arguments")
             if json_mode_content_str is not None:
                 json_mode_content_str = AmazonConverseConfig._unwrap_bedrock_properties(json_mode_content_str)
+                message_fields: Final = as_str_mapping(chat_completion_message)
+                existing_content: Final = (message_fields or {}).get("content")
+                if isinstance(existing_content, str) and existing_content.strip():
+                    existing_provider_fields: Final = _JSON_OBJECT.validate_python(
+                        (message_fields.get("provider_specific_fields") or {}) if message_fields is not None else {}
+                    )
+                    chat_completion_message["provider_specific_fields"] = {  # rebind-ok: response is built in place
+                        **existing_provider_fields,
+                        JSON_MODE_PREAMBLE_TEXT_KEY: existing_content,
+                    }
                 chat_completion_message["content"] = json_mode_content_str
+                if "thinking_blocks" in chat_completion_message:
+                    chat_completion_message["thinking_blocks"] = list(  # rebind-ok: response is built in place
+                        AmazonConverseConfig._without_text_offsets(chat_completion_message["thinking_blocks"])
+                    )
             return None
 
         # Mixed: filter out json_tool_call, keep real tools.
@@ -3762,7 +3893,11 @@ class AmazonConverseConfig(BaseConfig):
 
         if reasoningContentBlocks is not None:
             chat_completion_message["reasoning_content"] = self._transform_reasoning_content(reasoningContentBlocks)
-            chat_completion_message["thinking_blocks"] = self._transform_thinking_blocks(reasoningContentBlocks)
+            chat_completion_message["thinking_blocks"] = list(
+                self._written_after_text(
+                    self._transform_thinking_blocks(reasoningContentBlocks), message["content"] if message else ()
+                )
+            )
         chat_completion_message["content"] = content_str
         filtered_tools: Final = self._filter_json_mode_tools(
             json_mode=resolved_json_mode,

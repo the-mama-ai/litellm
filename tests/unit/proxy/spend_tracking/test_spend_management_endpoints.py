@@ -831,6 +831,12 @@ def client():
 
 
 @pytest.fixture(autouse=True)
+def spend_reconciliation_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spend reconciliation and prompt cache alerts are behind this flag; the tests of them run with it on."""
+    monkeypatch.setenv("LITELLM_ENABLE_EXPERIMENTAL_SPEND_RECONCILIATION", "true")
+
+
+@pytest.fixture(autouse=True)
 def add_anthropic_api_key_to_env(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-1234567890")
 
@@ -4153,6 +4159,7 @@ class TestSpendLogsPayload:
                 side_effect=_signal_insert,
             ) as mock_client,
             patch.object(litellm.proxy.proxy_server, "prisma_client"),
+            patch.dict(litellm.proxy.proxy_server.general_settings, {"use_spend_logs_ledger": True}),
         ):
             response = await litellm.acompletion(
                 model="gpt-4o",
@@ -4204,7 +4211,6 @@ class TestSpendLogsPayload:
                     "status": "success",
                     "mcp_namespaced_tool_name": None,
                     "agent_id": None,
-                    "ai_tool": None,
                     "billing_agent_id": None,
                 }
             )
@@ -8932,6 +8938,28 @@ def test_capture_rate_is_admin_only(client, monkeypatch):
     assert response.status_code == 403
 
 
+def test_capture_rate_is_404_naming_the_flag_while_the_flag_is_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LITELLM_ENABLE_EXPERIMENTAL_SPEND_RECONCILIATION")
+    prisma = MagicMock()
+    prisma.db.query_raw = AsyncMock(return_value=[])
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", prisma)
+    app.dependency_overrides[ps.user_api_key_auth] = _admin_auth
+    try:
+        response = client.get("/spend/capture_rate", params={"start_date": "2026-09-17", "end_date": "2026-09-23"})
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {
+        "detail": (
+            "This feature is experimental and disabled. Set LITELLM_ENABLE_EXPERIMENTAL_SPEND_RECONCILIATION=true to enable it."
+        )
+    }
+    prisma.db.query_raw.assert_not_awaited()
+
+
 def test_capture_rate_without_the_admin_key_is_503(client, monkeypatch):
     prisma = MagicMock()
     prisma.db.query_raw = AsyncMock(return_value=[])
@@ -8947,6 +8975,35 @@ def test_capture_rate_without_the_admin_key_is_503(client, monkeypatch):
         app.dependency_overrides.pop(ps.user_api_key_auth, None)
     assert response.status_code == 503
     assert "OPENAI_ADMIN_KEY" in response.json()["detail"]
+
+
+def test_capture_rate_for_anthropic_without_its_admin_key_is_503_and_reads_the_configured_workspaces(
+    client, monkeypatch
+):
+    from litellm.proxy.spend_tracking.spend_capture_rate import ProviderBillingCredentialMissing
+
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", MagicMock())
+    monkeypatch.setattr(
+        ps, "general_settings", {"spend_capture_rate_check": {"anthropic_workspace_ids": ["wrkspc_prod"]}}
+    )
+    seen = {}
+
+    async def fake_report(prisma_client, **kwargs):
+        seen.update(kwargs)
+        return ProviderBillingCredentialMissing("anthropic", "ANTHROPIC_ADMIN_KEY")
+
+    monkeypatch.setattr(spend_management_endpoints, "capture_rate_report", fake_report)
+    app.dependency_overrides[ps.user_api_key_auth] = _admin_auth
+    try:
+        response = client.get(
+            "/spend/capture_rate?provider=anthropic&start_date=2026-09-17&end_date=2026-09-23",
+            headers={"Authorization": "Bearer sk-test"},
+        )
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+    assert response.status_code == 503, response.text
+    assert "ANTHROPIC_ADMIN_KEY" in response.json()["detail"]
+    assert (seen["provider"], tuple(seen["anthropic_workspace_ids"])) == ("anthropic", ("wrkspc_prod",))
 
 
 def test_capture_rate_rejects_a_reversed_range(client, monkeypatch):
@@ -8978,6 +9035,7 @@ def test_capture_rate_rejects_a_range_over_the_maximum(client, monkeypatch):
         threshold,
         upper_threshold=None,
         openai_project_ids=(),
+        anthropic_workspace_ids=(),
         bedrock_scope=None,
         azure_scope=None,
         gcp_scope=None,

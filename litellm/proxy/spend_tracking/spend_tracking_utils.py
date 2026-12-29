@@ -71,6 +71,7 @@ from litellm.proxy._types import (
     SpendLogsPayload,
     SpendLogsRouterMetadata,
 )
+from litellm.proxy.db.column_types import conform_spend_log_columns
 from litellm.proxy.route_llm_request import GENERATE_CONTENT_SPEND_ENDPOINTS, ProxyModelNotFoundError
 from litellm.proxy.spend_tracking.rust_spend_log_rows import spendlogs_payload_rust, uses_spend_logs_ledger
 from litellm.proxy.utils import PrismaClient, hash_token, query_raw_within_statement_timeout
@@ -680,7 +681,10 @@ def _without_incoherent_prefix_block_hashes(payload: SpendLogsPayload) -> SpendL
     if metadata is None or spend_logs_metadata is None or "prefix_block_hashes" not in spend_logs_metadata:
         return payload
     hashes: Final = as_str_mapping(spend_logs_metadata.get("prefix_block_hashes"))
-    if hashes is not None and _prefix_hashes_match_stored_prompt(hashes, payload["prompt_tokens"]):
+    if hashes is not None and (
+        hashes.get("tokenizer_source") != "model"
+        or _prefix_hashes_match_stored_prompt(hashes, payload["prompt_tokens"])
+    ):
         return payload
     retained_spend: Final = {key: value for key, value in spend_logs_metadata.items() if key != "prefix_block_hashes"}
     status: Final = {"prefix_block_hashes_status": "token_count_mismatch"} if hashes is not None else {}
@@ -695,19 +699,19 @@ def get_logging_payload(
     end_time: datetime,
     llm_router: "Router | None" = None,
 ) -> SpendLogsPayload:
-    from litellm.proxy.common_utils.ai_tool_identity import proxy_request_ai_tool
-
     call_kwargs: Final = kwargs if kwargs is not None else {}
+
     if uses_spend_logs_ledger():
         return spendlogs_payload_rust(call_kwargs, response_obj, start_time, end_time, llm_router)  # pyright: ignore[reportUnknownArgumentType]  # the logging kwargs dict is untyped upstream
 
     from litellm.proxy.spend_tracking import legacy_spend_log_rows
 
-    legacy_payload: Final = _without_incoherent_prefix_block_hashes(
+    payload: Final = _without_incoherent_prefix_block_hashes(
         legacy_spend_log_rows.logging_payload(call_kwargs, response_obj, start_time, end_time, llm_router)
     )
-    tool: Final = proxy_request_ai_tool(call_kwargs)
-    return {**legacy_payload, "ai_tool": tool} if tool is not None else legacy_payload
+    return cast(  # cast-ok: the conformed copy has the payload's keys
+        SpendLogsPayload, conform_spend_log_columns(payload, containers_only=True)
+    )
 
 
 def caller_session_for_accounting(kwargs: Mapping[str, object]) -> str | None:

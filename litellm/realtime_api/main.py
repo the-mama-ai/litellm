@@ -168,7 +168,12 @@ def _build_litellm_metadata(kwargs: Mapping[str, object]) -> dict[str, object]:
     return {
         **caller_identity,
         **policy_pipeline_state,
-        **internal_metadata,
+        **{key: value for key, value in internal_metadata.items() if key != "user_api_key_team_id"},
+        **(
+            {"user_api_key_team_id": request_metadata["user_api_key_team_id"]}
+            if isinstance(request_metadata.get("user_api_key_team_id"), str)
+            else {}
+        ),
         **({"guardrails": guardrails} if guardrails else {}),
     }
 
@@ -291,15 +296,16 @@ def _get_realtime_http_provider_config(
     raw_api_base: Final = dynamic_api_base or litellm_params.api_base
     raw_api_key: Final = dynamic_api_key or litellm_params.api_key
 
-    if provider_config is not None:
-        resolved_api_base = provider_config.get_api_base(api_base=raw_api_base)
-        resolved_api_key = provider_config.get_api_key(api_key=raw_api_key)
-    else:
-        # Fallback for providers without a dedicated HTTP config (treated as OpenAI-compatible).
-        resolved_api_base = raw_api_base or litellm.api_base or "https://api.openai.com"
-        resolved_api_key = (
-            raw_api_key or litellm.api_key or litellm.openai_key or get_secret_str("OPENAI_API_KEY") or ""
-        )
+    resolved_api_key: Final = (
+        provider_config.get_api_key(api_key=raw_api_key, litellm_params=litellm_params)
+        if provider_config is not None
+        else (raw_api_key or litellm.api_key or litellm.openai_key or get_secret_str("OPENAI_API_KEY") or "")
+    )
+    resolved_api_base: Final = (
+        provider_config.get_api_base(api_base=raw_api_base)
+        if provider_config is not None
+        else (raw_api_base or litellm.api_base or "https://api.openai.com")
+    )
 
     return provider_config, resolved_api_base.rstrip("/"), resolved_api_key
 
@@ -846,7 +852,11 @@ def _raise_live_session_rejection(rejection: _LiveSessionRejection) -> NoReturn:
 async def _azure_live_upstream(
     api_base: str | None, api_key: str | None, azure_ad_token: str | None, litellm_params: Mapping[str, object]
 ) -> LiveUpstream:
-    credentials: Final = get_azure_credentials(api_base=api_base, api_key=api_key)
+    credentials: Final = get_azure_credentials(
+        api_base=api_base,
+        api_key=api_key,
+        litellm_params={**litellm_params, "azure_ad_token": azure_ad_token},
+    )
     upstream: Final = azure_live_upstream(
         api_base=credentials.api_base or "",
         api_key=credentials.api_key,
@@ -1076,9 +1086,20 @@ async def _arealtime(
             query_params=query_params,
         )
     elif _custom_llm_provider in AZURE_OPENAI_AUDIO_PROVIDERS:
+        from litellm.llms.azure.common_utils import has_explicit_azure_entra_credentials
+
         api_base = dynamic_api_base or litellm_params.api_base or litellm.api_base or get_secret_str("AZURE_API_BASE")
         # set API KEY
-        api_key = dynamic_api_key or litellm.api_key or litellm.openai_key or get_secret_str("AZURE_API_KEY")
+        has_explicit_entra: Final = bool(
+            azure_ad_token
+            or has_explicit_azure_entra_credentials(litellm_params)
+            or has_explicit_azure_entra_credentials(kwargs)
+        )
+        api_key = (
+            dynamic_api_key
+            if dynamic_api_key or has_explicit_entra
+            else (litellm.api_key or litellm.openai_key or get_secret_str("AZURE_API_KEY"))
+        )
 
         api_version = api_version or litellm_params.api_version or "2024-10-01-preview"
 

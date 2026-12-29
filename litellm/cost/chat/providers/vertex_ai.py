@@ -5,11 +5,9 @@ from typing import Final, Literal
 
 import litellm
 from litellm import verbose_logger
-from litellm.cost.shared.utils import (
-    generic_cost_per_token,
-    get_vertex_regional_endpoint_uplift,
-    is_above_128k,
-)
+from litellm.cost.shared.rate_keys import is_above_128k
+from litellm.cost.shared.token_cost import generic_cost_per_token
+from litellm.cost.shared.uplifts import get_vertex_regional_endpoint_uplift
 from litellm.types.utils import ModelInfo, ModelResponse, Usage
 
 """
@@ -105,19 +103,21 @@ def cost_per_character(
                 and model not in models_without_dynamic_pricing
             ):
                 ## check if character pricing, else default to token pricing
-                assert (
+                if not (
                     "input_cost_per_character_above_128k_tokens" in model_info
                     and model_info["input_cost_per_character_above_128k_tokens"] is not None
-                ), (
-                    f"model info for model={model} does not have 'input_cost_per_character_above_128k_tokens'-pricing for > 128k tokens\nmodel_info={model_info}"
-                )
+                ):
+                    raise ValueError(
+                        f"model info for model={model} does not have 'input_cost_per_character_above_128k_tokens'-pricing for > 128k tokens\nmodel_info={model_info}"
+                    )
                 prompt_cost = prompt_characters * model_info["input_cost_per_character_above_128k_tokens"]
             else:
-                assert (
+                if not (
                     "input_cost_per_character" in model_info and model_info["input_cost_per_character"] is not None
-                ), (
-                    f"model info for model={model} does not have 'input_cost_per_character'-pricing\nmodel_info={model_info}"
-                )
+                ):
+                    raise ValueError(
+                        f"model info for model={model} does not have 'input_cost_per_character'-pricing\nmodel_info={model_info}"
+                    )
                 prompt_cost = prompt_characters * model_info["input_cost_per_character"]
         except Exception as e:
             verbose_logger.debug(
@@ -146,19 +146,21 @@ def cost_per_character(
                 is_above_128k(tokens=completion_characters * 4)  # 1 token = 4 char
                 and model not in models_without_dynamic_pricing
             ):
-                assert (
+                if not (
                     "output_cost_per_character_above_128k_tokens" in model_info
                     and model_info["output_cost_per_character_above_128k_tokens"] is not None
-                ), (
-                    f"model info for model={model} does not have 'output_cost_per_character_above_128k_tokens' pricing\nmodel_info={model_info}"
-                )
+                ):
+                    raise ValueError(
+                        f"model info for model={model} does not have 'output_cost_per_character_above_128k_tokens' pricing\nmodel_info={model_info}"
+                    )
                 completion_cost = completion_tokens * model_info["output_cost_per_character_above_128k_tokens"]
             else:
-                assert (
+                if not (
                     "output_cost_per_character" in model_info and model_info["output_cost_per_character"] is not None
-                ), (
-                    f"model info for model={model} does not have 'output_cost_per_character'-pricing\nmodel_info={model_info}"
-                )
+                ):
+                    raise ValueError(
+                        f"model info for model={model} does not have 'output_cost_per_character'-pricing\nmodel_info={model_info}"
+                    )
                 completion_cost = completion_characters * model_info["output_cost_per_character"]
         except Exception as e:
             verbose_logger.debug(

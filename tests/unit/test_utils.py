@@ -1261,17 +1261,25 @@ _COST_MAP_ROW_SCHEMA: Final = {
             "gemini_native_audio": {"type": "boolean"},
             "gemini_audio_only_live": {"type": "boolean"},
             "supports_embedding_image_input": {"type": "boolean"},
+            "supports_embedding_dimensions": {"type": "boolean"},
             "supports_forced_tool_use": {"type": "boolean"},
             "supports_function_calling": {"type": "boolean"},
             "supports_image_input": {"type": "boolean"},
-            "supports_nova_canvas_image_edit": {"type": "boolean"},
             "supports_parallel_function_calling": {"type": "boolean"},
             "supports_parallel_tool_use_config": {"type": "boolean"},
             "supports_tool_schema_defs": {"type": "boolean"},
             "supports_pdf_input": {"type": "boolean"},
             "supports_part_media_resolution": {"type": "boolean"},
             "supports_media_in_tool_response": {"type": "boolean"},
+            "gemini_supports_function_call_id": {"type": "boolean"},
+            "gemini_supports_penalty_parameters": {"type": "boolean"},
+            "gemini_uses_thinking_level": {"type": "boolean"},
+            "gemini_supports_integer_enums": {"type": "boolean"},
+            "gemini_requires_thought_signature": {"type": "boolean"},
+            "gemini_uses_v1alpha_api": {"type": "boolean"},
+            "gemini_supports_response_json_schema": {"type": "boolean"},
             "supports_speech_metadata": {"type": "boolean"},
+            "prompt_cache_max_breakpoints": {"type": "integer", "minimum": 1},
             "prompt_cache_min_tokens": {"type": "number"},
             "supports_prompt_cache_breakpoint": {"type": "boolean"},
             "supports_bedrock_converse_cache_point": {"type": "boolean"},
@@ -1499,6 +1507,7 @@ _COST_MAP_ROW_SCHEMA: Final = {
                         "cache_read_input_token_cost": {"type": "number"},
                         "explicit_cache_read_input_token_cost": {"type": "number"},
                         "cache_creation_input_token_cost": {"type": "number"},
+                        "cache_creation_input_token_cost_above_12hr": {"type": "number"},
                         "output_cost_per_reasoning_token": {"type": "number"},
                         "max_results_range": {
                             "type": "array",
@@ -5469,6 +5478,26 @@ class TestVertexEmbeddingEncodingFormat:
         assert optional_params.get("outputDimensionality") == 256
 
 
+@pytest.mark.parametrize("provider", ["triton", "databricks"])
+def test_float_only_embedding_provider_accepts_default_encoding_format(provider: str) -> None:
+    optional_params: Final = litellm.utils.get_optional_params_embeddings(
+        model="my-embedding-model",
+        encoding_format="float",
+        custom_llm_provider=provider,
+    )
+    assert optional_params == {}
+
+
+@pytest.mark.parametrize("provider", ["triton", "databricks"])
+def test_float_only_embedding_provider_rejects_base64_encoding_format(provider: str) -> None:
+    with pytest.raises(litellm.UnsupportedParamsError, match="encoding_format"):
+        litellm.utils.get_optional_params_embeddings(
+            model="my-embedding-model",
+            encoding_format="base64",
+            custom_llm_provider=provider,
+        )
+
+
 class TestBedrockCohereEmbeddingDispatch:
     """All bedrock cohere.embed models must route to BedrockCohereEmbeddingConfig,
     not just multilingual-v3/v4: english-v3 was falling into the unmapped
@@ -9415,8 +9444,9 @@ def test_completion_finishes_response_metadata_before_handing_the_response_to_th
 def test_get_model_info_gemini(monkeypatch):
     """
     Check rate-limit metadata for supported non-video Gemini model families.
-    Gemini 4 Live and Live Translate list RPM as "Not set" in every tier:
+    Gemini 4 Live, Live Translate, and Transcribe Live 1 list RPM as "Not set" in every tier:
     https://ai.google.dev/gemini-api/docs/rate-limits#gemini-4-live
+    https://ai.google.dev/gemini-api/docs/rate-limits#gemini-transcribe-live-1
     """
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     litellm.model_cost = litellm.get_model_cost_map(url="")
@@ -9438,7 +9468,11 @@ def test_get_model_info_gemini(monkeypatch):
             and "genie" not in model
         ):
             assert info.get("tpm") is not None, f"{model} does not have tpm"
-            if model not in ("gemini/gemini-4-live", "gemini/gemini-4-live-translate"):
+            if model not in (
+                "gemini/gemini-4-live",
+                "gemini/gemini-4-live-translate",
+                "gemini/gemini-transcribe-live-1",
+            ):
                 assert info.get("rpm") is not None, f"{model} does not have rpm"
 
 

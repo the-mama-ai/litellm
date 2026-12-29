@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence, Set
 from dataclasses import dataclass
 from functools import partial
-from itertools import chain
+from itertools import accumulate, chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, NoReturn, Protocol, cast, runtime_checkable
 
@@ -27,6 +27,7 @@ from litellm.constants import (
     DEFAULT_REASONING_EFFORT_MINIMAL_THINKING_BUDGET,
     DEFAULT_REASONING_EFFORT_XHIGH_THINKING_BUDGET,
     DROP_UNSUPPORTED_PARAMS_HINT,
+    JSON_MODE_PREAMBLE_TEXT_KEY,
     RESPONSE_FORMAT_TOOL_NAME,
     RESPONSE_FORMAT_UNFORCED_TOOL_DESCRIPTION,
 )
@@ -51,6 +52,7 @@ from litellm.litellm_core_utils.prompt_templates.common_utils import (
     is_present_non_string,
     is_unhashable_value_behind,
     sanitize_input_schema_for_anthropic,
+    thinking_block_without_text_offset,
 )
 from litellm.litellm_core_utils.prompt_templates.image_handling import (
     RemoteMedia,
@@ -218,6 +220,34 @@ _NATIVE_OUTPUT_STRING_FORMATS: Final = frozenset(
 NATIVE_OUTPUT_MAX_UNION_PARAMETERS: Final = 16
 NATIVE_OUTPUT_MAX_OPTIONAL_PARAMETERS: Final = 24
 NATIVE_OUTPUT_MAX_GRAMMAR_BRANCHES: Final = 2048
+
+
+def _text_length_through(written: int, block: Mapping[str, object]) -> int:
+    text: Final = block.get("text")
+    return written + len(text) if block.get("type") == "text" and isinstance(text, str) else written
+
+
+def _written_after_text(
+    thinking_blocks: Sequence[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock],
+    completion_response: Mapping[str, object],
+) -> Iterator[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock]:
+    """
+    A thinking block is signed over the text written before it, so a block
+    that follows text carries the length of that text as ``text_offset``.
+    """
+    content: Final = tuple(filter(None, map(as_str_mapping, as_object_list(completion_response.get("content")) or ())))
+    text_before: Final = tuple(
+        written
+        for block, written in zip(content, accumulate(content, _text_length_through, initial=0))
+        if block.get("type") in ("thinking", "redacted_thinking")
+    )
+    for block, written in zip(thinking_blocks, text_before):
+        if not written:
+            yield block
+        elif block["type"] == "thinking":
+            yield {**block, "text_offset": written}
+        else:
+            yield {**block, "text_offset": written}
 
 
 def _iteration_tokens(iteration: Mapping[str, object], field: str) -> int:
@@ -3268,7 +3298,13 @@ class AnthropicConfig(AnthropicModelInfo, BaseConfig):
         return (
             text_content,
             citations,
-            thinking_blocks,
+            thinking_blocks
+            and list(
+                _written_after_text(
+                    thinking_blocks,
+                    cast("Mapping[str, object]", completion_response),  # cast-ok: every block is read as a mapping
+                )
+            ),
             reasoning_content,
             tool_calls,
             web_search_results,
@@ -3659,6 +3695,7 @@ class AnthropicConfig(AnthropicModelInfo, BaseConfig):
                 if isinstance(_name, str) and _name in tool_name_reverse_map:
                     fn["name"] = tool_name_reverse_map[_name]
 
+        model_text_content: Final = text_content
         if (
             prefix_prompt is not None
             and not text_content.startswith(prefix_prompt)
@@ -3708,13 +3745,21 @@ class AnthropicConfig(AnthropicModelInfo, BaseConfig):
             json_mode_fields: Final = {
                 **stop_reason_fields,
                 **({} if input_transformations is None else {"input_transformations": input_transformations}),
+                **(
+                    {JSON_MODE_PREAMBLE_TEXT_KEY: model_text_content}
+                    if model_text_content and model_text_content.strip()
+                    else {}
+                ),
             }
             if json_mode_fields:
                 json_mode_message.provider_specific_fields = json_mode_fields
             if "refusal" in refusal_fields:
                 json_mode_message.refusal = refusal_fields["refusal"]
             if thinking_blocks:
-                json_mode_message.thinking_blocks = thinking_blocks
+                json_mode_message.thinking_blocks = cast(  # cast-ok: the same blocks minus text_offset
+                    "list[ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock]",
+                    [thinking_block_without_text_offset(block) for block in thinking_blocks],
+                )
                 json_mode_message.reasoning_content = reasoning_content
             _message = json_mode_message
 

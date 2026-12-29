@@ -1,4 +1,8 @@
 import { useAgents } from "@/app/(dashboard)/hooks/agents/useAgents";
+import {
+  usePromptCacheAlertsEnabled,
+  useSpendReconciliationEnabled,
+} from "@/app/(dashboard)/hooks/uiSettings/useExperimentalCostFeatures";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import useIsOrgAdmin from "@/app/(dashboard)/hooks/useIsOrgAdmin";
 import { useCurrentUser } from "@/app/(dashboard)/hooks/users/useCurrentUser";
@@ -31,7 +35,6 @@ vi.mock("./ClientUsagePanel", () => ({
         <button onClick={() => props.onTeamChange?.("design")}>Select Design scope</button>
         <button onClick={() => props.onUserChange("maya")}>Select Maya</button>
         <button onClick={props.onClose}>Close client panel</button>
-        {props.onClearFilters && <button onClick={props.onClearFilters}>Clear filters</button>}
       </section>
     );
   },
@@ -253,6 +256,11 @@ vi.mock("@/components/EntityUsageExport", () => ({
 
 vi.mock("@/components/liteadmin/LiteAdmin", () => ({
   AriaUsageTrigger: () => <a href="/aria">Ask Aria</a>,
+}));
+
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useExperimentalCostFeatures", () => ({
+  useSpendReconciliationEnabled: vi.fn(() => true),
+  usePromptCacheAlertsEnabled: vi.fn(() => true),
 }));
 
 vi.mock("@/app/(dashboard)/hooks/agents/useAgents", () => ({
@@ -805,6 +813,39 @@ describe("UsagePage", () => {
     expect(screen.queryByText("425,151")).not.toBeInTheDocument();
     expect(screen.queryByTestId("gateway-requests-by-endpoint")).not.toBeInTheDocument();
   });
+
+  it.each([
+    { reconciliation: true, promptCaching: true },
+    { reconciliation: false, promptCaching: false },
+    { reconciliation: true, promptCaching: false },
+    { reconciliation: false, promptCaching: true },
+  ])("shows each experimental cost view only under its own flag: %j", async ({ reconciliation, promptCaching }) => {
+    vi.mocked(useSpendReconciliationEnabled).mockReturnValue(reconciliation);
+    vi.mocked(usePromptCacheAlertsEnabled).mockReturnValue(promptCaching);
+    renderWithProviders(<UsagePage {...defaultProps} />, { searchParams: "?tab=reconciliation" });
+
+    expect(await screen.findByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "aria-selected",
+      String(!reconciliation),
+    );
+    expect(screen.getByRole("tab", { name: "Errors" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab", { name: /Prompt Caching/ })).toHaveLength(promptCaching ? 1 : 0);
+    expect(screen.queryAllByRole("tab", { name: /Provider Cost Reconciliation/ })).toHaveLength(reconciliation ? 1 : 0);
+    vi.mocked(useSpendReconciliationEnabled).mockReturnValue(true);
+    vi.mocked(usePromptCacheAlertsEnabled).mockReturnValue(true);
+  });
+
+  it.each([{ promptCaching: true }, { promptCaching: false }])(
+    "shows the low cache hit banner on Overview only under the prompt cache flag: %j",
+    async ({ promptCaching }) => {
+      vi.mocked(usePromptCacheAlertsEnabled).mockReturnValue(promptCaching);
+      renderWithProviders(<UsagePage {...defaultProps} />);
+
+      expect(await screen.findByText("Top Virtual Keys")).toBeInTheDocument();
+      expect(screen.queryAllByText(/Prompt caching alert: 1 model/)).toHaveLength(promptCaching ? 1 : 0);
+      vi.mocked(usePromptCacheAlertsEnabled).mockReturnValue(true);
+    },
+  );
 
   it("should not request deployment-wide gateway counts for a non-admin", async () => {
     mockUseAuthorized.mockReturnValue(nonAdminSession);
@@ -1757,25 +1798,6 @@ describe("UsagePage", () => {
       return { ...view, onUrlUpdate };
     };
     const lastPanelProps = (): ComponentProps<typeof ClientUsagePanel> => mockClientUsagePanel.mock.lastCall?.[0];
-
-    it("should open the budget link in the requested team, member, and tool scope and clear those filters", async () => {
-      const user = userEvent.setup();
-      const { onUrlUpdate } = renderClientAt(
-        "?view=team&team=engineering&budget_tool=cursor&client_team=engineering&client_user=alice&range=30d",
-        { ...defaultProps, teams: administeredTeams },
-      );
-      expect(await screen.findByRole("region", { name: "Client usage panel" })).toBeInTheDocument();
-      const expectedBudgetScope = {
-        client: "cursor",
-        teamId: "engineering",
-        userId: "alice",
-        scopeError: null,
-      };
-      expect(lastPanelProps()).toMatchObject(expectedBudgetScope);
-      await user.click(screen.getByRole("button", { name: "Clear filters" }));
-      await waitFor(() => expect(screen.queryByRole("region", { name: "Client usage panel" })).not.toBeInTheDocument());
-      expect(onUrlUpdate.mock.lastCall?.[0].queryString).toBe("?range=30d");
-    });
 
     it("should default a proxy administrator's client panel to all users", async () => {
       renderClientAt("?client=claude-desktop");

@@ -35,7 +35,7 @@ from litellm.constants import (
     SPEND_CAPTURE_RATE_MAX_RANGE_DAYS,
 )
 from litellm.litellm_core_utils.classifier_logging import classifier_audit_fields, classifier_input_snapshot
-from litellm.litellm_core_utils.core_helpers import as_str_mapping, float_of, sum_of
+from litellm.litellm_core_utils.core_helpers import as_str_mapping, float_of, require_get, sum_of
 from litellm.proxy._types import *
 from litellm.proxy._types import ProviderBudgetResponse, ProviderBudgetResponseObject
 from litellm.proxy.auth.auth_checks import get_key_object
@@ -56,6 +56,10 @@ from litellm.proxy.common_utils.client_disconnect import stops_when_client_disco
 from litellm.proxy.common_utils.openai_error_payload import error_status_code, openai_error_param, openai_error_type
 from litellm.proxy.litellm_pre_call_utils import LiteLLMProxyRequestSetup
 from litellm.proxy.spend_tracking.committed_spend import committed_spend_tracked, drop_committed_spend
+from litellm.proxy.spend_tracking.experimental_cost_features import (
+    SPEND_RECONCILIATION_DISABLED_DETAIL,
+    spend_reconciliation_flag_enabled,
+)
 from litellm.proxy.spend_tracking.session_page import (
     AGENT_CALL_TYPE_SQL,
     MCP_CALL_TYPES_SQL,
@@ -150,17 +154,13 @@ class _DeploymentEntry(Protocol):
     def get(self, key: str, /) -> object: ...
 
 
-_DeploymentT = TypeVar("_DeploymentT", bound=_DeploymentEntry)
-_DeploymentT_co = TypeVar("_DeploymentT_co", bound=_DeploymentEntry, covariant=True)
-
-
-class _DeploymentRegistry(Protocol[_DeploymentT_co]):
+class _DeploymentRegistry(Protocol):
     def aliases(self) -> Mapping[str, object] | None: ...
 
-    def all(self) -> Iterable[_DeploymentT_co]: ...
+    def all(self) -> Iterable[_DeploymentEntry]: ...
 
 
-def _registered_deployment(registry: _DeploymentRegistry[_DeploymentT], model: str) -> _DeploymentT | None:
+def _registered_deployment(registry: _DeploymentRegistry, model: str) -> _DeploymentEntry | None:
     model_group_alias: Final = registry.aliases()
     model_name: Final = (
         model_group_alias[model] if model_group_alias is not None and model in model_group_alias else model
@@ -1302,7 +1302,9 @@ async def get_spend_capture_rate(
         SpendCaptureProvider,
         fastapi.Query(
             description=(
-                "Provider whose bill to compare against. openai needs OPENAI_ADMIN_KEY set on the proxy; bedrock reads "
+                "Provider whose bill to compare against. openai needs OPENAI_ADMIN_KEY and anthropic needs "
+                "ANTHROPIC_ADMIN_KEY set on the proxy, anthropic scoped by "
+                "spend_capture_rate_check.anthropic_workspace_ids; bedrock reads "
                 "AWS Cost Explorer with the proxy's AWS credentials and azure reads Azure Cost Management with the "
                 "proxy's Azure identity and vertex_ai reads the Cloud Billing BigQuery export with the proxy's Google "
                 "credentials, all three scoped by general_settings.spend_capture_rate_check"
@@ -1330,7 +1332,7 @@ async def get_spend_capture_rate(
     Compare the spend LiteLLM captured for a provider against that provider's own bill, per UTC day.
 
     Admin only. Reads the provider's billing API with the billing credential set on the proxy
-    (OpenAI: `OPENAI_ADMIN_KEY`; Bedrock: the proxy's AWS credentials with `ce:GetCostAndUsage`) and sums `LiteLLM_DailyUserSpend` for the same days.
+    (OpenAI: `OPENAI_ADMIN_KEY`; Anthropic: `ANTHROPIC_ADMIN_KEY`; Bedrock: the proxy's AWS credentials with `ce:GetCostAndUsage`) and sums `LiteLLM_DailyUserSpend` for the same days.
 
     Example:
     ```
@@ -1342,6 +1344,8 @@ async def get_spend_capture_rate(
 
     if not is_admin_view_safe(user_api_key_dict):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only proxy admins can read the capture rate")
+    if not spend_reconciliation_flag_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=SPEND_RECONCILIATION_DISABLED_DETAIL)
     if prisma_client is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=CommonProxyErrors.db_not_connected_error.value
@@ -1364,6 +1368,7 @@ async def get_spend_capture_rate(
         threshold=threshold,
         upper_threshold=upper_threshold,
         openai_project_ids=tuple(project_ids) if project_ids else configured.openai_project_ids,
+        anthropic_workspace_ids=configured.anthropic_workspace_ids,
         bedrock_scope=BedrockBillingScope(
             configured.bedrock_cost_explorer_services, configured.bedrock_linked_account_ids
         ),
@@ -2453,7 +2458,6 @@ async def calculate_spend(request: SpendCalculateRequest):
     try:
         from litellm import completion_cost
         from litellm.proxy.proxy_server import llm_router
-        from litellm.utils import CostPerToken
 
         _cost = None
         if request.model is not None:
@@ -2464,7 +2468,6 @@ async def calculate_spend(request: SpendCalculateRequest):
                 )
 
             # check if model in llm_router
-            cost_per_token: CostPerToken | None = None
             _model_in_llm_router: Final = (
                 None if llm_router is None else _registered_deployment(llm_router.registry(), request.model)
             )
@@ -2478,15 +2481,15 @@ async def calculate_spend(request: SpendCalculateRequest):
             
             """
             if _model_in_llm_router is not None:
-                _litellm_params: Final = _model_in_llm_router.get("litellm_params")
+                _litellm_params: Final = require_get(_model_in_llm_router.get("litellm_params"))
                 _litellm_model_name: Final = _litellm_params.get("model")
                 input_cost_per_token: Final = _litellm_params.get("input_cost_per_token")
                 output_cost_per_token: Final = _litellm_params.get("output_cost_per_token")
-                if input_cost_per_token is not None or output_cost_per_token is not None:
-                    cost_per_token = CostPerToken(
-                        input_cost_per_token=input_cost_per_token,
-                        output_cost_per_token=output_cost_per_token,
-                    )
+                cost_per_token: Final = (
+                    None
+                    if input_cost_per_token is None and output_cost_per_token is None
+                    else {"input_cost_per_token": input_cost_per_token, "output_cost_per_token": output_cost_per_token}
+                )
 
                 _cost = completion_cost(
                     model=_litellm_model_name,

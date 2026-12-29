@@ -11191,6 +11191,98 @@ def test_json_mode_keeps_the_thinking_that_preceded_the_json_tool_call():
     assert [block["signature"] for block in message.thinking_blocks] == [thinking_block["signature"]]
 
 
+def test_json_mode_preserves_nonblank_text_before_json_tool_call():
+    preamble: Final = "Let me calculate the usable items. "
+    body: Final = _json_mode_message_body("tool_use", None)
+    result: Final = _transform_json_mode_body(
+        {**body, "content": [{"type": "text", "text": preamble}, *body["content"]]}
+    )
+
+    message: Final = result.choices[0].message
+    assert message.content == '{"answer": "Hello"}'
+    assert message.provider_specific_fields["json_mode_preamble_text"] == preamble
+
+
+def test_json_mode_does_not_store_prefix_prompt_as_preamble():
+    body: Final = _json_mode_message_body("tool_use", None)
+    result_without_model_text: Final = AnthropicConfig().transform_parsed_response(
+        completion_response=body,
+        raw_response=httpx.Response(200, headers={}),
+        model_response=litellm.ModelResponse(),
+        json_mode=True,
+        prefix_prompt="Prefill from caller: ",
+    )
+
+    message_without_model_text: Final = result_without_model_text.choices[0].message
+    assert message_without_model_text.content == '{"answer": "Hello"}'
+    assert "json_mode_preamble_text" not in (message_without_model_text.provider_specific_fields or {})
+
+    model_preamble: Final = "Let me calculate the usable items. "
+    result_with_model_text: Final = AnthropicConfig().transform_parsed_response(
+        completion_response={**body, "content": [{"type": "text", "text": model_preamble}, *body["content"]]},
+        raw_response=httpx.Response(200, headers={}),
+        model_response=litellm.ModelResponse(),
+        json_mode=True,
+        prefix_prompt="Prefill from caller: ",
+    )
+
+    message_with_model_text: Final = result_with_model_text.choices[0].message
+    assert message_with_model_text.content == '{"answer": "Hello"}'
+    assert message_with_model_text.provider_specific_fields["json_mode_preamble_text"] == model_preamble
+
+
+def test_json_mode_preamble_preserves_refusal_provider_fields():
+    preamble: Final = "Let me explain the result. "
+    stop_details: Final = ANTHROPIC_DOCS_REFUSAL_MESSAGE["stop_details"]
+    body: Final = _json_mode_message_body("refusal", stop_details)
+    result: Final = _transform_json_mode_body(
+        {**body, "content": [{"type": "text", "text": preamble}, *body["content"]]}
+    )
+
+    message: Final = result.choices[0].message
+    assert message.content == '{"answer": "Hello"}'
+    assert message.provider_specific_fields == {
+        "stop_reason": "refusal",
+        "stop_details": stop_details,
+        "json_mode_preamble_text": preamble,
+    }
+    assert message.refusal == stop_details["explanation"]
+
+
+def test_json_mode_text_without_tool_call_is_unchanged():
+    body: Final = _json_mode_message_body("tool_use", None)
+    result: Final = _transform_json_mode_body(
+        {**body, "content": [{"type": "text", "text": "A plain response."}]}
+    )
+
+    message: Final = result.choices[0].message
+    assert message.content == "A plain response."
+    assert message.tool_calls is None
+    assert "json_mode_preamble_text" not in (message.provider_specific_fields or {})
+
+
+def test_json_mode_with_a_real_tool_keeps_mixed_response_behavior():
+    preamble: Final = "I will look up the details. "
+    body: Final = _json_mode_message_body("tool_use", None)
+    user_tool_call: Final = {
+        "type": "tool_use",
+        "id": "toolu_user",
+        "name": "get_weather",
+        "input": {"location": "San Francisco"},
+    }
+    result: Final = _transform_json_mode_body(
+        {**body, "content": [{"type": "text", "text": preamble}, *body["content"], user_tool_call]}
+    )
+
+    message: Final = result.choices[0].message
+    assert message.content == f'{preamble}{{"answer": "Hello"}}'
+    assert message.tool_calls is not None
+    assert len(message.tool_calls) == 1
+    assert message.tool_calls[0].function.name == "get_weather"
+    assert message.tool_calls[0].function.arguments == '{"location": "San Francisco"}'
+    assert "json_mode_preamble_text" not in (message.provider_specific_fields or {})
+
+
 def test_non_dict_upstream_body_still_transforms_without_refusal_fields() -> None:
     result = AnthropicConfig().transform_parsed_response(
         completion_response=MagicMock(),
@@ -13152,3 +13244,108 @@ def test_advisor_iteration_is_billed_for_its_own_counts_whatever_else_the_entry_
         )
 
     assert cost({**advisor, "iterations": [nested]}) == cost(advisor) > 0
+
+
+_THINKING_BEFORE_TEXT: Final = {"type": "thinking", "thinking": "Which warehouse first?", "signature": "sig-1"}
+_THINKING_AFTER_TEXT: Final = {"type": "thinking", "thinking": "Linz or Graz? Linz.", "signature": "sig-2"}
+_REDACTED_AFTER_TEXT: Final = {"type": "redacted_thinking", "data": "redacted-after-the-plan"}
+_INVENTORY_CALL: Final = {
+    "type": "tool_use",
+    "id": "toolu_linz",
+    "name": "get_inventory",
+    "input": {"warehouse": "Linz"},
+}
+
+
+@pytest.mark.parametrize(
+    "written, expected_offsets",
+    [
+        pytest.param(
+            (
+                _THINKING_BEFORE_TEXT,
+                {"type": "text", "text": "I will check Linz first. "},
+                _THINKING_AFTER_TEXT,
+                {"type": "text", "text": "Checking Linz now."},
+                _INVENTORY_CALL,
+            ),
+            [None, 25],
+            id="thinking-text-thinking-text",
+        ),
+        pytest.param(
+            (
+                {"type": "text", "text": "Let me plan. "},
+                _REDACTED_AFTER_TEXT,
+                _THINKING_AFTER_TEXT,
+                _INVENTORY_CALL,
+            ),
+            [13, 13],
+            id="text-then-two-blocks",
+        ),
+        pytest.param(
+            (
+                _THINKING_BEFORE_TEXT,
+                _THINKING_AFTER_TEXT,
+                {"type": "text", "text": "Checking Linz now."},
+                _INVENTORY_CALL,
+            ),
+            [None, None],
+            id="no-thinking-after-text",
+        ),
+    ],
+)
+def test_a_turn_goes_back_to_anthropic_with_thinking_and_text_where_claude_wrote_them(
+    written: tuple[dict[str, object], ...], expected_offsets: list[int | None]
+) -> None:
+    text, _, thinking_blocks, _, tool_calls, _, _, _ = AnthropicConfig().extract_response_content(
+        {"content": copy.deepcopy(list(written))}
+    )
+    assistant: Final = {
+        "role": "assistant",
+        "content": text,
+        "thinking_blocks": thinking_blocks,
+        "tool_calls": tool_calls,
+    }
+    history: Final = [
+        {"role": "user", "content": "Check a warehouse"},
+        json.loads(json.dumps(assistant)),
+        {"role": "tool", "tool_call_id": "toolu_linz", "content": "42 units"},
+    ]
+
+    replayed: Final = anthropic_messages_pt(messages=history, model="claude-opus-5-6", llm_provider="anthropic")
+
+    assert [block.get("text_offset") for block in thinking_blocks or []] == expected_offsets
+    assert replayed[1]["content"] == list(written)
+
+
+def test_json_tool_answer_after_prose_and_thinking_stays_one_parseable_message() -> None:
+    from litellm.responses.litellm_completion_transformation.transformation import LiteLLMCompletionResponsesConfig
+
+    answer: Final = {"city": "Paris", "population": 2}
+    response: Final = AnthropicConfig().transform_parsed_response(
+        completion_response={
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5-6",
+            "content": [
+                {"type": "text", "text": "Here you go."},
+                {"type": "thinking", "thinking": "Paris.", "signature": "sig-one"},
+                {"type": "tool_use", "id": "toolu_1", "name": "json_tool_call", "input": answer},
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 5, "output_tokens": 5},
+        },
+        raw_response=httpx.Response(200, headers={}),
+        model_response=ModelResponse(),
+        json_mode=True,
+    )
+
+    output: Final = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+        request_input="Which city?", responses_api_request={}, chat_completion_response=response
+    ).output
+
+    assert response.choices[0].message.thinking_blocks == [
+        {"type": "thinking", "thinking": "Paris.", "signature": "sig-one"}
+    ]
+    assert [item.type for item in output] == ["reasoning", "message"]
+    assert json.loads(output[1].content[0].text) == answer

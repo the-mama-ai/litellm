@@ -1553,6 +1553,32 @@ def test_is_allowed_to_make_key_request():
     )
 
 
+@pytest.mark.parametrize("optimize", [0, 1, 2])
+def test_is_allowed_to_make_key_request_rejects_another_users_id(optimize: int) -> None:
+    import inspect
+
+    from litellm.proxy._types import LitellmUserRoles
+    from litellm.proxy.management_endpoints import key_management_endpoints
+
+    namespace: Final = dict(vars(key_management_endpoints))
+    exec(  # noqa: S102  # compiles the module's own function at this optimize level, as -O and -OO do
+        compile(
+            inspect.getsource(key_management_endpoints._is_allowed_to_make_key_request),
+            "<optimized>",
+            "exec",
+            optimize=optimize,
+        ),
+        namespace,
+    )
+
+    with pytest.raises(AssertionError, match="User can only create keys for themselves"):
+        namespace["_is_allowed_to_make_key_request"](
+            user_api_key_dict=UserAPIKeyAuth(user_id="member", user_role=LitellmUserRoles.INTERNAL_USER),
+            user_id="admin",
+            team_id=None,
+        )
+
+
 def test_get_model_group_info():
     from litellm import Router
     from litellm.proxy.proxy_server import get_model_group_info
@@ -2812,6 +2838,76 @@ async def test_handle_logging_proxy_only_error_syncs_normalized_call_type(
     logging_obj = captured_logging_obj["logging_obj"]
     assert logging_obj.call_type == expected_call_type
     assert logging_obj.model_call_details["call_type"] == expected_call_type
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "callback_vars, redacted",
+    [
+        pytest.param({"langfuse_secret_key": "os.environ/LANGFUSE_SECRET_KEY"}, False, id="env-reference-var"),
+        pytest.param({"turn_off_message_logging": "os.environ/REDACT"}, True, id="env-reference-redaction-flag"),
+    ],
+)
+async def test_handle_logging_proxy_only_error_logs_a_refused_key_whose_team_vars_reference_env(
+    callback_vars: dict[str, str], redacted: bool
+) -> None:
+    from litellm.proxy._types import ProxyErrorTypes
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.utils import ProxyLogging
+
+    request_data: Final[dict[str, object]] = {"model": "gpt-5.6", "messages": [{"role": "user", "content": "hi"}]}
+    with (
+        patch.object(Logging, "async_failure_handler", new=AsyncMock(return_value=None)),
+        patch.object(Logging, "failure_handler", return_value=None),
+        patch("litellm.proxy.utils.threading"),
+    ):
+        await ProxyLogging(user_api_key_cache=UserApiKeyCache())._handle_logging_proxy_only_error(
+            request_data=request_data,
+            user_api_key_dict=UserAPIKeyAuth(
+                api_key="test_key",
+                team_id="team-legacy",
+                team_metadata={"callback_settings": {"success_callback": ["langfuse"], "callback_vars": callback_vars}},
+            ),
+            route="/chat/completions",
+            original_exception=HTTPException(status_code=401, detail="Key is blocked"),
+            error_type=ProxyErrorTypes.auth_error,
+        )
+
+    logging_obj: Final = request_data["litellm_logging_obj"]
+    assert isinstance(logging_obj, Logging)
+    assert "langfuse_secret_key" not in logging_obj.standard_callback_dynamic_params
+    assert bool(logging_obj.standard_callback_dynamic_params.get("turn_off_message_logging")) is redacted
+
+
+@pytest.mark.asyncio
+async def test_handle_logging_proxy_only_error_logs_a_refused_key_redacted_when_its_logging_settings_fail_to_load() -> (
+    None
+):
+    from litellm.proxy._types import ProxyErrorTypes
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.proxy_server import ProxyConfig
+    from litellm.proxy.utils import ProxyLogging
+
+    proxy_config: Final = ProxyConfig()
+    proxy_config.config = {"litellm_settings": {"default_team_settings": [{"success_callback": ["langfuse"]}]}}
+    request_data: Final[dict[str, object]] = {"model": "gpt-5.6", "messages": [{"role": "user", "content": "hi"}]}
+    with (
+        patch("litellm.proxy.proxy_server.proxy_config", proxy_config),
+        patch.object(Logging, "async_failure_handler", new=AsyncMock(return_value=None)),
+        patch.object(Logging, "failure_handler", return_value=None),
+        patch("litellm.proxy.utils.threading"),
+    ):
+        await ProxyLogging(user_api_key_cache=UserApiKeyCache())._handle_logging_proxy_only_error(
+            request_data=request_data,
+            user_api_key_dict=UserAPIKeyAuth(api_key="test_key", team_id="team-config"),
+            route="/chat/completions",
+            original_exception=HTTPException(status_code=401, detail="Key is blocked"),
+            error_type=ProxyErrorTypes.auth_error,
+        )
+
+    logging_obj: Final = request_data["litellm_logging_obj"]
+    assert isinstance(logging_obj, Logging)
+    assert str(logging_obj.standard_callback_dynamic_params.get("turn_off_message_logging")).lower() == "true"
 
 
 @pytest.mark.asyncio
