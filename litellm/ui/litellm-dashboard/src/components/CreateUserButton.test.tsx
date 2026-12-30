@@ -759,7 +759,7 @@ describe("CreateUserButton", () => {
       mockUserCreateCall.mockResolvedValue({ data: { user_id: "u8" } });
       mockInvitationCreateCall.mockResolvedValue({ id: "i8", user_id: "u8", has_user_setup_sso: false } as any);
 
-      renderWithProviders(<CreateUserButton {...defaultProps} possibleUIRoles={ROLES} />);
+      renderWithProviders(<CreateUserButton {...defaultProps} possibleUIRoles={ROLES} premiumUser={true} />);
       const dialog = await openStandaloneModal(user);
 
       await user.type(within(dialog).getByLabelText(/user email/i), "budgets@example.com");
@@ -782,6 +782,14 @@ describe("CreateUserButton", () => {
       expect(submittedPayload().model_max_budget).toEqual({
         "gpt-4": { budget_limit: 12, time_period: "30d" },
       });
+    });
+
+    it("should lock the per-model budget editor when premiumUser is false", async () => {
+      const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+      renderWithProviders(<CreateUserButton {...defaultProps} possibleUIRoles={ROLES} premiumUser={false} />);
+      const dialog = await openStandaloneModal(user);
+
+      expect(within(dialog).getByRole("button", { name: /add model budget/i })).toBeDisabled();
     });
   });
 });
